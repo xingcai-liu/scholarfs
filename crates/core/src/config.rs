@@ -1,0 +1,90 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 默认锁定目录名（不可更改）
+pub const DIR_ITEMS: &str = "items";
+pub const DIR_GROUPS: &str = "groups";
+/// 学科分组与默认存储目录
+pub const DIR_SUBJECTS: &str = "subjects";
+pub const DIR_DEFAULT_STORAGE: &str = "storage";
+pub const DIR_CACHE: &str = ".cache";
+pub const CONFIG_FILENAME: &str = "config.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryConfig {
+    pub library_name: String,
+    /// 默认为 "storage"（相对库根目录）；也可设为外部绝对路径集中管理
+    pub storage_root: PathBuf,
+    pub auto_extract_pdf_text: bool,
+    /// 复制引文时使用的默认格式（CitationFormat::storage_key）
+    #[serde(default = "default_citation_format")]
+    pub default_citation_format: String,
+}
+
+fn default_citation_format() -> String {
+    "apa".to_string()
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            library_name: "MyScholarLibrary".to_string(),
+            storage_root: PathBuf::from(DIR_DEFAULT_STORAGE),
+            auto_extract_pdf_text: true,
+            default_citation_format: default_citation_format(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LibraryPaths {
+    pub root: PathBuf,
+    pub items: PathBuf,
+    pub groups: PathBuf,
+    pub subjects: PathBuf,
+    pub storage: PathBuf,
+    /// 库内缓存目录（FTS 索引等），可随时删除重建
+    pub cache: PathBuf,
+    pub cache_extracted: PathBuf,
+    pub config_file: PathBuf,
+}
+
+impl LibraryPaths {
+    pub fn ensure_initialized(root: impl AsRef<Path>) -> anyhow::Result<(Self, LibraryConfig)> {
+        // 与文件选择框返回的绝对路径统一，库内附件仍可保存为相对路径。
+        let root = std::path::absolute(root)?;
+        fs::create_dir_all(&root)?;
+
+        let config_file = root.join(CONFIG_FILENAME);
+        let config: LibraryConfig = if config_file.exists() {
+            let raw = fs::read_to_string(&config_file)?;
+            serde_json::from_str(&raw)?
+        } else {
+            let cfg = LibraryConfig::default();
+            let raw = serde_json::to_string_pretty(&cfg)?;
+            fs::write(&config_file, raw)?;
+            cfg
+        };
+
+        let cache = root.join(DIR_CACHE);
+        let paths = Self {
+            items: root.join(DIR_ITEMS),
+            groups: root.join(DIR_GROUPS),
+            subjects: root.join(DIR_SUBJECTS),
+            storage: root.join(&config.storage_root),
+            cache_extracted: cache.join("extracted_text"),
+            cache,
+            config_file,
+            root,
+        };
+
+        fs::create_dir_all(&paths.items)?;
+        fs::create_dir_all(&paths.groups)?;
+        fs::create_dir_all(&paths.subjects)?;
+        fs::create_dir_all(&paths.storage)?;
+        fs::create_dir_all(&paths.cache_extracted)?;
+
+        Ok((paths, config))
+    }
+}

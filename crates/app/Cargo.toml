@@ -1,0 +1,20 @@
+[package]
+name = "scholarfs-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# 统一依赖入口：同时提供 GPUI 本体（gpui-pre 0.3.16 快照）、gpui-base 与 gpui-component 0.13 组件库
+gpui-kit = "0.13"
+serde_json.workspace = true
+# LaTeX 公式渲染（仅使用 render 模块，不引入交互编辑器）
+ratex-gpui = { version = "0.4", default-features = false }
+# 系统原生文件选择框（导入 RIS / BibTeX / Zotero 数据库）
+rfd = "0.18"
+scholarfs-core = { path = "../core" }
+
+[build-dependencies]
+# 把 icons/scholarfs.ico 编译进 exe 资源（任务栏/窗口/资源管理器图标）
+winresource = "0.1"

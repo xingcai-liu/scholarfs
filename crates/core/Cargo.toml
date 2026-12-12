@@ -1,0 +1,29 @@
+[package]
+name = "scholarfs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ulid.workspace = true
+rayon = "1.10"
+notify = "7.0"
+notify-debouncer-mini = "0.5"
+# 内嵌 SQLite（含 FTS5），索引文件放在 .cache/ 下可随时重建
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+pdf-extract = "0.12"
+# 标题查重前做 Unicode NFKC 规范化（全角/半角、兼容字符统一）
+unicode-normalization = "0.1"
+# DOI（Crossref）/ arXiv 元数据抓取
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+
+[dev-dependencies]
+tempfile = "3.14"

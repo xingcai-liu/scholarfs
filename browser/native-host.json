@@ -1,0 +1,7 @@
+{
+  "name": "org.scholarfs.connector",
+  "description": "ScholarFS Connector",
+  "path": "scholarfs-connector.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://chklkgegddlaikppalekhjgcjnhifbej/"]
+}

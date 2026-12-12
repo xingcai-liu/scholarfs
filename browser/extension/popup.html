@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>保存到 ScholarFS</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icon48.png" alt="" width="27" height="27">
+    <strong>ScholarFS</strong>
+    <span>文献导入</span>
+  </header>
+  <main>
+    <form id="lookup">
+      <label for="identifier">DOI 或 arXiv 编号</label>
+      <div class="line">
+        <input id="identifier" list="matches" type="text" maxlength="512" autocomplete="off"
+               spellcheck="false" placeholder="输入编号或粘贴链接" required>
+        <datalist id="matches"></datalist>
+        <button id="preview" type="submit">预览</button>
+      </div>
+    </form>
+    <section id="paper" hidden>
+      <h1 id="title"></h1>
+      <p id="authors"></p>
+      <p id="publication"></p>
+    </section>
+    <form id="destination" hidden>
+      <div class="line"><label for="group">保存位置</label><span id="library"></span></div>
+      <select id="group"></select>
+      <button class="primary" id="save" type="submit">保存到文献库</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">正在识别论文…</p>
+    <button id="close" type="button" hidden>完成</button>
+  </main>
+</body>
+</html>
