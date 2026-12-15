@@ -7,7 +7,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use scholarfs_core::citation::{self, CitationFormat};
+use scholarfs_core::citation::{CitationFormat, CitationStyle};
 use scholarfs_core::importer;
 use scholarfs_core::models::{Item, ReadStatus};
 use std::path::{Path, PathBuf};
@@ -236,7 +236,7 @@ impl ItemTablePanel {
     fn copy_citation_for(
         &mut self,
         row_id: Option<String>,
-        format: CitationFormat,
+        format: CitationStyle,
         cx: &mut Context<Self>,
     ) {
         let ids = self.action_ids(row_id, cx);
@@ -251,7 +251,7 @@ impl ItemTablePanel {
                 .iter()
                 .filter_map(|id| state.store.items.get(id))
                 .collect();
-            citation::format_items(&items, format)
+            format.format_items(&items)
         };
         if text.is_empty() {
             self.status = Some("没有可复制的文献".into());
@@ -259,21 +259,21 @@ impl ItemTablePanel {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.status = Some(format!("已复制 {} 条 {} 引文", ids.len(), format.label()).into());
+        self.status = Some(format!("已复制 {} 条 {} 引文", ids.len(), format.label).into());
         cx.notify();
     }
 
     /// 使用「配置」中的默认引文格式复制（菜单项与 Ctrl+Shift+C 共用）
     pub fn copy_default_citation(&mut self, cx: &mut Context<Self>) {
-        let format = self.library.read(cx).default_citation_format();
+        let format = self.library.read(cx).default_citation_style();
         self.copy_citation_for(None, format, cx);
     }
 
-    /// 把勾选/当前条目写入 .bib/.ris 文件；没有勾选也没有选中时导出全部可见条目
+    /// 把勾选/当前条目写入对应格式的文件；没有勾选也没有选中时导出全部可见条目
     fn export_citation_for(
         &mut self,
         row_id: Option<String>,
-        format: CitationFormat,
+        format: CitationStyle,
         cx: &mut Context<Self>,
     ) {
         let mut ids = self.action_ids(row_id, cx);
@@ -294,7 +294,7 @@ impl ItemTablePanel {
                 .iter()
                 .filter_map(|id| state.store.items.get(id))
                 .collect();
-            citation::format_items(&items, format)
+            format.format_items(&items)
         };
         if text.is_empty() {
             self.status = Some("没有可导出的文献".into());
@@ -302,13 +302,14 @@ impl ItemTablePanel {
             return;
         }
 
-        let extension = format.file_extension();
-        let label = format.file_label();
-        self.status = Some(format!("正在导出 {count} 条 {}…", format.label()).into());
+        let extension = format.file_extension.clone();
+        let label = format.file_label.clone();
+        let format_label = format.label.clone();
+        self.status = Some(format!("正在导出 {count} 条 {format_label}…").into());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let Some(file) = rfd::AsyncFileDialog::new()
-                .add_filter(label, &[extension])
+                .add_filter(label, &[extension.as_str()])
                 .set_file_name(format!("scholarfs-export.{extension}"))
                 .set_title("导出引文文件")
                 .save_file()
@@ -325,8 +326,7 @@ impl ItemTablePanel {
             let _ = this.update(cx, |this, cx| {
                 this.status = Some(match result {
                     Ok(()) => format!(
-                        "已将{scope} {count} 条 {} 导出到 {}",
-                        format.label(),
+                        "已将{scope} {count} 条 {format_label} 导出到 {}",
                         path.display()
                     ),
                     Err(err) => format!("导出失败：{err}"),
@@ -607,7 +607,7 @@ impl Render for ItemTablePanel {
         let count = self.library.read(cx).filtered_item_ids.len();
         let library = self.library.clone();
         let settings_library = self.library.clone();
-        let default_format = self.library.read(cx).default_citation_format();
+        let default_format = self.library.read(cx).default_citation_style();
         let panel = cx.entity().downgrade();
         let status = self
             .status
@@ -714,7 +714,7 @@ impl Render for ItemTablePanel {
                                     menu,
                                     &actions_panel,
                                     None,
-                                    default_format,
+                                    default_format.clone(),
                                 )
                             }),
                     )
@@ -771,18 +771,18 @@ fn build_item_action_menu(
     mut menu: PopupMenu,
     panel: &WeakEntity<ItemTablePanel>,
     row_id: Option<String>,
-    default_format: CitationFormat,
+    default_format: CitationStyle,
 ) -> PopupMenu {
     let copy_panel = panel.clone();
     let copy_row = row_id.clone();
     menu = menu.item(
         PopupMenuItem::new(format!(
             "复制引文（{}）\u{2003}Ctrl+Shift+C",
-            default_format.label()
+            default_format.label
         ))
         .on_click(move |_, _, cx| {
             let _ = copy_panel.update(cx, |this, cx| {
-                this.copy_citation_for(copy_row.clone(), default_format, cx)
+                this.copy_citation_for(copy_row.clone(), default_format.clone(), cx)
             });
         }),
     );
@@ -792,12 +792,13 @@ fn build_item_action_menu(
         ("导出为 BibTeX (.bib)", CitationFormat::BibTeX),
         ("导出为 RIS (.ris)", CitationFormat::Ris),
     ] {
+        let style = CitationStyle::builtin(format);
         let export_panel = panel.clone();
         let export_row = row_id.clone();
         menu = menu.item(
             PopupMenuItem::new(label).on_click(move |_, _, cx| {
                 let _ = export_panel.update(cx, |this, cx| {
-                    this.export_citation_for(export_row.clone(), format, cx)
+                    this.export_citation_for(export_row.clone(), style.clone(), cx)
                 });
             }),
         );
@@ -1037,7 +1038,7 @@ impl TableDelegate for ItemTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let row_id = self.item_id_at(row_ix, cx).map(str::to_string);
-        let default_format = self.library.read(cx).default_citation_format();
+        let default_format = self.library.read(cx).default_citation_style();
         build_item_action_menu(menu, &self.panel, row_id, default_format)
     }
 

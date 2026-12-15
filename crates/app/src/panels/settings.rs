@@ -1,14 +1,16 @@
 use gpui_kit::component::{
-    ActiveTheme as _, WindowExt as _,
+    ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _,
     button::Button,
     input::{Input, InputState},
-    radio::{Radio, RadioGroup},
+    searchable_list::{SearchableListItem, SearchableVec},
+    select::{Select, SelectState},
     switch::Switch,
 };
 use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use scholarfs_core::citation::CitationFormat;
+use scholarfs_core::citation::DEFAULT_STYLE_KEY;
 use scholarfs_core::config::LibraryConfig;
+use std::path::PathBuf;
 
 use crate::state::{AUTO_PDF_EXTRACT_LIMIT, LibraryState};
 
@@ -35,8 +37,29 @@ struct SettingsPanel {
     name: Entity<InputState>,
     storage: Entity<InputState>,
     auto_extract: bool,
-    format: CitationFormat,
+    format: Entity<SelectState<SearchableVec<CitationStyleItem>>>,
+    styles_path: PathBuf,
+    styles_error: Option<SharedString>,
     error: Option<SharedString>,
+}
+
+/// 引文格式下拉框的一项：显示名称与稳定配置键分离
+#[derive(Clone)]
+struct CitationStyleItem {
+    key: SharedString,
+    label: SharedString,
+}
+
+impl SearchableListItem for CitationStyleItem {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.key
+    }
 }
 
 impl SettingsPanel {
@@ -52,14 +75,99 @@ impl SettingsPanel {
                 .placeholder("相对文献库的路径或绝对路径")
                 .default_value(config.storage_root.display().to_string())
         });
+        let (items, selected, styles_path, styles_error) =
+            Self::citation_format_items(&library, cx);
+        let format = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(items), selected, window, cx)
+        });
         Self {
             name,
             storage,
             auto_extract: config.auto_extract_pdf_text,
-            format: library.read(cx).default_citation_format(),
+            format,
+            styles_path,
+            styles_error,
             library,
             error: None,
         }
+    }
+
+    /// 读取当前格式列表与选中项，供新建或重新加载下拉框使用
+    fn citation_format_items(
+        library: &Entity<LibraryState>,
+        cx: &App,
+    ) -> (
+        Vec<CitationStyleItem>,
+        Option<IndexPath>,
+        PathBuf,
+        Option<SharedString>,
+    ) {
+        let state = library.read(cx);
+        let items = state
+            .store
+            .citation_styles()
+            .iter()
+            .map(|style| CitationStyleItem {
+                key: style.key.clone().into(),
+                label: style.label.clone().into(),
+            })
+            .collect::<Vec<_>>();
+        let current = state.store.default_citation_style().key;
+        let selected = items
+            .iter()
+            .position(|item| item.key.as_ref() == current)
+            .map(IndexPath::new);
+        (
+            items,
+            selected,
+            state.store.paths.citation_styles_file.clone(),
+            state
+                .store
+                .citation_styles_error()
+                .map(|err| SharedString::from(err.to_string())),
+        )
+    }
+
+    fn rebuild_format_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (items, selected, styles_path, styles_error) =
+            Self::citation_format_items(&self.library, cx);
+        self.format =
+            cx.new(|cx| SelectState::new(SearchableVec::new(items), selected, window, cx));
+        self.styles_path = styles_path;
+        self.styles_error = styles_error;
+        cx.notify();
+    }
+
+    fn open_styles_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self
+            .library
+            .update(cx, |state, _| state.store.ensure_citation_styles_file());
+        match result {
+            Ok(path) => {
+                let _ = self
+                    .library
+                    .update(cx, |state, _| state.store.reload_citation_styles());
+                self.rebuild_format_select(window, cx);
+                super::open_path(&path);
+            }
+            Err(err) => {
+                self.error = Some(format!("创建引文格式文件失败：{err}").into());
+                cx.notify();
+            }
+        }
+    }
+
+    fn reload_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .library
+            .update(cx, |state, _| state.store.reload_citation_styles())
+        {
+            Ok(()) => self.error = None,
+            Err(err) => {
+                self.error = Some(format!("重新加载引文格式失败：{err:#}").into());
+            }
+        }
+        self.rebuild_format_select(window, cx);
     }
 
     fn pick_storage(&self, window: &Window, cx: &mut Context<Self>) {
@@ -81,11 +189,17 @@ impl SettingsPanel {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        let format = self
+            .format
+            .read(cx)
+            .selected_value()
+            .map(|key| key.to_string())
+            .unwrap_or_else(|| DEFAULT_STYLE_KEY.to_string());
         let config = LibraryConfig {
             library_name: self.name.read(cx).value().trim().to_string(),
             storage_root: self.storage.read(cx).value().trim().into(),
             auto_extract_pdf_text: self.auto_extract,
-            default_citation_format: self.format.storage_key().into(),
+            default_citation_format: format,
         };
         match self
             .library
@@ -105,7 +219,6 @@ impl Render for SettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hint = || div().text_xs().text_color(cx.theme().muted_foreground);
         let field = || div().flex().flex_col().gap_2();
-        let formats = CitationFormat::ALL;
         let root = &self.library.read(cx).store.paths.root;
 
         div()
@@ -159,20 +272,39 @@ impl Render for SettingsPanel {
             .child(
                 field()
                     .child("默认引文格式")
+                    .child(Select::new(&self.format).w_full())
+                    .child(hint().child(
+                        "使用 Ctrl+Shift+C 或「操作」菜单复制引文时采用此格式。",
+                    ))
                     .child(
-                        RadioGroup::horizontal("config-citation-format")
-                            .selected_index(
-                                formats.iter().position(|format| *format == self.format),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("open-citation-styles")
+                                    .small()
+                                    .label("打开样式文件")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_styles_file(window, cx);
+                                    })),
                             )
-                            .children(formats.map(|format| {
-                                Radio::new(format.storage_key()).label(format.label())
-                            }))
-                            .on_change(cx.listener(|this, index, _, cx| {
-                                this.format = CitationFormat::ALL[*index];
-                                cx.notify();
-                            })),
+                            .child(
+                                Button::new("reload-citation-styles")
+                                    .small()
+                                    .label("重新加载")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.reload_styles(window, cx);
+                                    })),
+                            ),
                     )
-                    .child(hint().child("使用 Ctrl+Shift+C 复制引文时采用此格式。")),
+                    .child(hint().child(format!(
+                        "自定义格式保存在 {}；编辑保存后点击「重新加载」。",
+                        self.styles_path.display()
+                    )))
+                    .when_some(self.styles_error.clone(), |this, error| {
+                        this.child(div().text_color(cx.theme().danger).child(error))
+                    }),
             )
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_color(cx.theme().danger).child(error))

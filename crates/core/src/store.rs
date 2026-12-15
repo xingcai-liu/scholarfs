@@ -1,4 +1,6 @@
-use crate::citation::CitationFormat;
+use crate::citation::{
+    self, CitationFormat, CitationStyle, CitationStylesFile, CustomCitationStyle,
+};
 use crate::config::{LibraryConfig, LibraryPaths};
 use crate::models::{Attachment, Group, GroupKind, Item, Publication, ReadStatus, StorageMode};
 use crate::tags::{self, TagBucket, TagIndex, TagSummary};
@@ -97,8 +99,20 @@ pub struct LibraryStore {
     tag_index: Option<TagIndex>,
     /// 标签发生变化、待写入索引库的条目 ID，合并成一次事务提交
     dirty_tag_items: HashSet<String>,
+    /// 内置 + 自定义引文格式，顺序即设置下拉框顺序
+    pub citation_styles: Vec<CitationStyle>,
+    /// citation_styles.json 解析失败时的提示
+    citation_styles_error: Option<String>,
     /// 本进程写入的文件，供文件监听器过滤自身事件
     pub recent_writes: RecentWrites,
+}
+
+/// 把内置格式与自定义格式拼成设置下拉框使用的完整列表
+fn build_citation_styles(custom: &[CustomCitationStyle]) -> Vec<CitationStyle> {
+    citation::builtin_styles()
+        .into_iter()
+        .chain(custom.iter().cloned().map(CitationStyle::custom))
+        .collect()
 }
 
 impl LibraryStore {
@@ -131,6 +145,17 @@ impl LibraryStore {
             tags::insert_item(&mut tags, item);
         }
 
+        // 自定义引文格式解析失败不应阻止文献库打开，设置面板会展示错误
+        let (custom_citation_styles, citation_styles_error) =
+            match citation::load_custom_styles(&paths.citation_styles_file) {
+                Ok(styles) => (styles, None),
+                Err(err) => {
+                    eprintln!("加载自定义引文格式失败: {err:#}");
+                    (Vec::new(), Some(format!("{err:#}")))
+                }
+            };
+        let citation_styles = build_citation_styles(&custom_citation_styles);
+
         let mut store = Self {
             paths,
             config,
@@ -140,10 +165,73 @@ impl LibraryStore {
             tags,
             tag_index: None,
             dirty_tag_items: HashSet::new(),
+            citation_styles,
+            citation_styles_error,
             recent_writes: Arc::new(Mutex::new(HashMap::new())),
         };
         store.rebuild_tag_index();
         Ok(store)
+    }
+
+    /// 内置与自定义引文格式，顺序即设置下拉框顺序
+    pub fn citation_styles(&self) -> &[CitationStyle] {
+        &self.citation_styles
+    }
+
+    /// citation_styles.json 解析失败时的提示
+    pub fn citation_styles_error(&self) -> Option<&str> {
+        self.citation_styles_error.as_deref()
+    }
+
+    pub fn citation_style(&self, key: &str) -> Option<&CitationStyle> {
+        let key = key.trim();
+        self.citation_styles
+            .iter()
+            .find(|style| style.key.eq_ignore_ascii_case(key))
+    }
+
+    /// 当前配置的默认格式；配置键失效时回落到 APA
+    pub fn default_citation_style(&self) -> CitationStyle {
+        self.citation_style(&self.config.default_citation_format)
+            .cloned()
+            .unwrap_or_else(|| CitationStyle::builtin(CitationFormat::Apa))
+    }
+
+    /// 首次打开自定义样式文件时写入一个可直接修改的示例
+    pub fn ensure_citation_styles_file(&self) -> Result<PathBuf, StoreError> {
+        let path = self.paths.citation_styles_file.clone();
+        if path.exists() {
+            return Ok(path);
+        }
+        let sample = CitationStylesFile {
+            styles: vec![CustomCitationStyle {
+                key: "custom_example".to_string(),
+                label: "自定义示例".to_string(),
+                file_extension: "txt".to_string(),
+                file_label: "纯文本引文".to_string(),
+                template: "[{index}] {authors_last_first}. \"{title}\", {venue}, \
+                           {year}, {volume}({issue}): {pages}. DOI: {doi}"
+                    .to_string(),
+            }],
+        };
+        write_json_atomic(&path, &sample)?;
+        self.track_write(&path);
+        Ok(path)
+    }
+
+    /// 重新读取 citation_styles.json；失败时保留上一次可用列表
+    pub fn reload_citation_styles(&mut self) -> anyhow::Result<()> {
+        match citation::load_custom_styles(&self.paths.citation_styles_file) {
+            Ok(custom) => {
+                self.citation_styles = build_citation_styles(&custom);
+                self.citation_styles_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                self.citation_styles_error = Some(format!("{err:#}"));
+                Err(err)
+            }
+        }
     }
 
     /// 清空并整体重建标签索引库；失败时只影响外部按标签检索
@@ -564,7 +652,7 @@ impl LibraryStore {
     }
 
     /// 先准备新目录并原子写入配置，成功后再切换。已有附件仍按各自记录的路径读取。
-    pub fn save_config(&mut self, config: LibraryConfig) -> Result<(), StoreError> {
+    pub fn save_config(&mut self, mut config: LibraryConfig) -> Result<(), StoreError> {
         if config.library_name.trim().is_empty() {
             return Err(StoreError::InvalidConfig("请填写文献库名称".into()));
         }
@@ -579,9 +667,11 @@ impl LibraryStore {
                 "附件目录请使用库内相对路径或完整的绝对路径".into(),
             ));
         }
-        if !CitationFormat::ALL
+        config.default_citation_format = config.default_citation_format.trim().to_lowercase();
+        if !self
+            .citation_styles
             .iter()
-            .any(|format| format.storage_key() == config.default_citation_format)
+            .any(|style| style.key == config.default_citation_format)
         {
             return Err(StoreError::InvalidConfig(format!(
                 "不支持的引文格式「{}」",
@@ -607,19 +697,11 @@ impl LibraryStore {
     }
 
     /// 更新默认引文格式并写入 config.json
-    pub fn set_default_citation_format(
-        &mut self,
-        format: CitationFormat,
-    ) -> Result<(), StoreError> {
+    pub fn set_default_citation_style(&mut self, key: &str) -> Result<(), StoreError> {
         self.save_config(LibraryConfig {
-            default_citation_format: format.storage_key().to_string(),
+            default_citation_format: key.trim().to_string(),
             ..self.config.clone()
         })
-    }
-
-    /// 当前设置的默认引文格式
-    pub fn default_citation_format(&self) -> CitationFormat {
-        CitationFormat::from_storage_key(&self.config.default_citation_format)
     }
 
     /// 把附件中记录的路径解析成磁盘绝对路径：库内托管为相对库根目录，外链为绝对路径
@@ -1419,7 +1501,7 @@ mod tests {
         assert_eq!(first.path, format!("papers/pdf/{id}/paper.pdf"));
         let mut store = LibraryStore::open(dir.path()).unwrap();
         assert_eq!(store.config, config);
-        assert_eq!(store.default_citation_format(), CitationFormat::Ris);
+        assert_eq!(store.default_citation_style().key, "ris");
 
         let storage_root = external.path().join("新附件");
         store
@@ -1496,14 +1578,31 @@ mod tests {
     fn test_default_citation_format_persists() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = LibraryStore::open(dir.path()).unwrap();
-        assert_eq!(store.default_citation_format(), CitationFormat::Apa);
-        store
-            .set_default_citation_format(CitationFormat::GbT7714)
-            .unwrap();
+        assert_eq!(store.default_citation_style().key, "apa");
+        store.set_default_citation_style("gbt7714").unwrap();
 
         let reloaded = LibraryStore::open(dir.path()).unwrap();
-        assert_eq!(reloaded.default_citation_format(), CitationFormat::GbT7714);
+        assert_eq!(reloaded.default_citation_style().key, "gbt7714");
         assert_eq!(reloaded.config.default_citation_format, "gbt7714");
+    }
+
+    #[test]
+    fn test_custom_citation_style_loads_and_becomes_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = LibraryStore::open(dir.path()).unwrap();
+
+        // 首次打开样式文件时写入示例，重新加载后出现在格式列表中
+        let path = store.ensure_citation_styles_file().unwrap();
+        assert!(path.is_file());
+        store.reload_citation_styles().unwrap();
+        assert!(store.citation_style("custom_example").is_some());
+        assert!(store.citation_styles().len() > 6);
+
+        store.set_default_citation_style("custom_example").unwrap();
+        let reloaded = LibraryStore::open(dir.path()).unwrap();
+        let style = reloaded.default_citation_style();
+        assert_eq!(style.key, "custom_example");
+        assert!(!style.is_builtin());
     }
 
     #[test]

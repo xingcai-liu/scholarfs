@@ -12,6 +12,8 @@ pub const DIR_CACHE: &str = ".cache";
 /// 库内索引目录（标签索引等），供外部工具读取
 pub const DIR_INDEXES: &str = "indexes";
 pub const CONFIG_FILENAME: &str = "config.json";
+/// 用户自定义引文格式，放在库根目录
+pub const CITATION_STYLES_FILENAME: &str = "citation_styles.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryConfig {
@@ -19,7 +21,7 @@ pub struct LibraryConfig {
     /// 默认为 "storage"（相对库根目录）；也可设为外部绝对路径集中管理
     pub storage_root: PathBuf,
     pub auto_extract_pdf_text: bool,
-    /// 复制引文时使用的默认格式（CitationFormat::storage_key）
+    /// 复制引文时使用的默认格式键（内置或 citation_styles.json 中的自定义 key）
     #[serde(default = "default_citation_format")]
     pub default_citation_format: String,
 }
@@ -52,6 +54,8 @@ pub struct LibraryPaths {
     /// 库内索引目录：标签反查表等，外部智能体可直接读取
     pub indexes: PathBuf,
     pub tags_db: PathBuf,
+    /// 自定义引文格式文件
+    pub citation_styles_file: PathBuf,
     pub config_file: PathBuf,
 }
 
@@ -83,6 +87,7 @@ impl LibraryPaths {
             cache,
             tags_db: indexes.join("tags.sqlite"),
             indexes,
+            citation_styles_file: root.join(CITATION_STYLES_FILENAME),
             config_file,
             root,
         };

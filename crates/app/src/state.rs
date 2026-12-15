@@ -1,5 +1,5 @@
 use gpui_kit::gpui::*;
-use scholarfs_core::citation::CitationFormat;
+use scholarfs_core::citation::CitationStyle;
 use scholarfs_core::config::LibraryConfig;
 use scholarfs_core::indexer::{self, SearchIndex};
 use scholarfs_core::importer::{self, ImportCandidate, ImportReport};
@@ -220,8 +220,8 @@ impl LibraryState {
     }
 
     /// 当前设置中的默认引文格式
-    pub fn default_citation_format(&self) -> CitationFormat {
-        self.store.default_citation_format()
+    pub fn default_citation_style(&self) -> CitationStyle {
+        self.store.default_citation_style()
     }
 
     /// 仅在配置落盘成功后通知各面板刷新。

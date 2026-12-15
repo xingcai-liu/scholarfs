@@ -11,9 +11,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use ratex_gpui::render::{Rendered, render_latex};
 use scholarfs_core::models::{Author, Item};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use super::open_path;
 use crate::state::{LibraryEvent, LibraryState, item_type_label, read_status_label};
 
 /// 输入停顿多久后自动落盘
@@ -1290,23 +1291,6 @@ fn primary_pdf_path(library: &Entity<LibraryState>, item_id: &str, cx: &App) -> 
         .iter()
         .find(|att| att.role == "primary_pdf" || att.mime_type == "application/pdf")?;
     Some(state.store.resolve_attachment_path(attachment))
-}
-
-/// 调用系统默认程序打开文件或文件夹
-fn open_path(path: &Path) {
-    #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(path)
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(path).spawn();
-
-    if let Err(err) = spawned {
-        eprintln!("打开路径失败: {err}");
-    }
 }
 
 fn authors_to_string(authors: &[Author]) -> String {

@@ -16,7 +16,7 @@ ScholarFS 是一款本地优先的文献管理桌面应用，面向科研工作�
 - **完整元数据**：卷、期、页码、出版社、ISSN / ISBN、语言、丛书等出版字段，空字段默认隐藏。
 - **多来源导入**：RIS、BibTeX、Zotero 数据库、剪贴板中的 DOI / arXiv 编号，以及浏览器插件。
 - **自动查重合并**：按 DOI → arXiv → 规范化标题 + 年份判定重复，命中后只补充空字段，不覆盖手填内容。
-- **引文与导出**：APA、MLA、Chicago、GB/T 7714、BibTeX、RIS。
+- **引文与导出**：内置 APA、MLA、Chicago、GB/T 7714、BibTeX、RIS，并支持在 `citation_styles.json` 中自定义模板。
 - **附件管理**：拖入 PDF 自动归档，支持链接附件转存、PDF 全文抽取与公式笔记预览。
 - **浏览器连接器**：在论文详情页一键识别 DOI / arXiv，预览后保存到指定分组。
 
@@ -137,15 +137,49 @@ pwsh ./scripts/package-browser.ps1
 - 文献库名称（仅影响显示）。
 - 附件存储目录（相对库目录或绝对路径；只影响后续归档，已有附件保持原路径）。
 - 是否自动提取 PDF 全文。
-- 默认引文格式。
+- 默认引文格式（下拉选择内置或自定义格式）。
 
 配置保存到 `config.json`，立即生效。
+
+### 自定义引文格式
+
+内置格式保存在程序中；自定义格式保存在文献库根目录的 `citation_styles.json`。在「配置」中点击「打开样式文件」会在文件不存在时生成示例，编辑保存后点击「重新加载」即可出现在默认引文格式下拉框中。
+
+```json
+{
+  "styles": [
+    {
+      "key": "ieee",
+      "label": "IEEE",
+      "file_extension": "txt",
+      "file_label": "纯文本引文",
+      "template": "[{index}] {authors_last_first}. \"{title}\", {venue}, {year}, {volume}({issue}): {pages}. DOI: {doi}"
+    }
+  ]
+}
+```
+
+- `key` 必须唯一，不能与内置键 `apa`、`mla`、`chicago`、`gbt7714`、`bibtex`、`ris` 重复。
+- `file_extension` 与 `file_label` 可省略，默认分别为 `txt` 和「纯文本引文」。
+- 多条文献之间以空行分隔；`{index}` 从 1 开始，`{count}` 为总条数。
+- 缺失字段会替换为空，并自动清理多余的空括号与重复标点。
+
+可用占位符：
+
+| 类别 | 占位符 |
+| --- | --- |
+| 序号 | `{index}`、`{count}` |
+| 作者 | `{authors}`（APA 风格）、`{authors_full}`、`{authors_last_first}`、`{first_author}` |
+| 基本字段 | `{title}`、`{year}`、`{venue}`、`{type}`、`{keywords}`、`{abstract}`、`{notes}` |
+| 出版信息 | `{volume}`、`{issue}`、`{pages}`、`{publisher}`、`{place}`、`{edition}`、`{series}`、`{series_number}`、`{journal_abbreviation}` |
+| 标识符 | `{doi}`、`{doi_url}`、`{url}`、`{issn}`、`{isbn}`、`{language}` |
 
 ### 数据目录
 
 ```
 MyScholarLibrary/
-├─ config.json                 # 库名、附件目录、引文格式等配置
+├─ config.json                 # 库名、附件目录、默认引文格式等配置
+├─ citation_styles.json        # 自定义引文格式模板（按需创建）
 ├─ items/<item_id>.json        # 单篇文献
 ├─ groups/<group_id>.json      # 自定义分组
 ├─ subjects/<subject_id>.json  # 学科分类

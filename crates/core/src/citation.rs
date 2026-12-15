@@ -1,4 +1,8 @@
 use crate::models::{Author, Item, ItemType};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
 
 /// 支持的复制/导出引文格式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,13 +65,317 @@ impl CitationFormat {
             CitationFormat::Ris => "ris",
         }
     }
+}
 
-    /// 从配置键还原格式，未知值回落到 APA
-    pub fn from_storage_key(key: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|format| format.storage_key() == key.trim().to_lowercase())
-            .unwrap_or(CitationFormat::Apa)
+/// 未指定或无法识别默认格式时回落的键名
+pub const DEFAULT_STYLE_KEY: &str = "apa";
+
+/// 文献库根目录 `citation_styles.json` 中的自定义引文格式
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomCitationStyle {
+    /// 稳定的配置键，需唯一且不能与内置格式冲突
+    pub key: String,
+    /// 下拉框与导出对话框中显示的名称
+    pub label: String,
+    /// 导出文件扩展名
+    #[serde(default = "default_custom_extension")]
+    pub file_extension: String,
+    /// 导出文件类型描述
+    #[serde(default = "default_custom_file_label")]
+    pub file_label: String,
+    /// 占位符模板，例如 `{authors} ({year}). {title}. {venue}.`
+    pub template: String,
+}
+
+fn default_custom_extension() -> String {
+    "txt".to_string()
+}
+
+fn default_custom_file_label() -> String {
+    "纯文本引文".to_string()
+}
+
+/// `citation_styles.json` 的文件结构
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CitationStylesFile {
+    #[serde(default)]
+    pub styles: Vec<CustomCitationStyle>,
+}
+
+/// 内置与自定义格式的统一视图
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CitationStyle {
+    pub key: String,
+    pub label: String,
+    pub file_extension: String,
+    pub file_label: String,
+    builtin: Option<CitationFormat>,
+    template: Option<String>,
+}
+
+impl CitationStyle {
+    pub fn builtin(format: CitationFormat) -> Self {
+        Self {
+            key: format.storage_key().to_string(),
+            label: format.label().to_string(),
+            file_extension: format.file_extension().to_string(),
+            file_label: format.file_label().to_string(),
+            builtin: Some(format),
+            template: None,
+        }
+    }
+
+    pub fn custom(style: CustomCitationStyle) -> Self {
+        Self {
+            key: style.key,
+            label: style.label,
+            file_extension: style.file_extension,
+            file_label: style.file_label,
+            builtin: None,
+            template: Some(style.template),
+        }
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        self.builtin.is_some()
+    }
+
+    /// 按当前格式格式化多条文献，条目之间以空行分隔
+    pub fn format_items(&self, items: &[&Item]) -> String {
+        match self.builtin {
+            Some(format) => format_items(items, format),
+            None => format_template_items(items, self.template.as_deref().unwrap_or_default()),
+        }
+    }
+}
+
+/// 全部内置格式，顺序与设置下拉框一致
+pub fn builtin_styles() -> Vec<CitationStyle> {
+    CitationFormat::ALL
+        .into_iter()
+        .map(CitationStyle::builtin)
+        .collect()
+}
+
+/// 读取并校验自定义格式；缺失文件视为没有自定义格式
+pub fn load_custom_styles(path: &Path) -> anyhow::Result<Vec<CustomCitationStyle>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|err| anyhow::anyhow!("读取 {} 失败：{err}", path.display()))?;
+    let file: CitationStylesFile = serde_json::from_str(&raw)
+        .map_err(|err| anyhow::anyhow!("解析 {} 失败：{err}", path.display()))?;
+
+    let builtin_keys: HashSet<&str> = CitationFormat::ALL
+        .iter()
+        .map(|format| format.storage_key())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut styles = Vec::new();
+    for style in file.styles {
+        let CustomCitationStyle {
+            key,
+            label,
+            file_extension,
+            file_label,
+            template,
+        } = style;
+        let key = key.trim().to_lowercase();
+        if key.is_empty() {
+            eprintln!("忽略自定义引文格式：key 不能为空");
+            continue;
+        }
+        if builtin_keys.contains(key.as_str()) {
+            eprintln!("忽略自定义引文格式「{key}」：key 与内置格式冲突");
+            continue;
+        }
+        if !seen.insert(key.clone()) {
+            eprintln!("忽略自定义引文格式「{key}」：key 重复");
+            continue;
+        }
+        let template = template.trim().to_string();
+        if template.is_empty() {
+            eprintln!("忽略自定义引文格式「{key}」：template 不能为空");
+            continue;
+        }
+        let label = if label.trim().is_empty() {
+            key.clone()
+        } else {
+            label.trim().to_string()
+        };
+        let file_extension = file_extension.trim().trim_start_matches('.').to_string();
+        let file_extension = if file_extension.is_empty() {
+            default_custom_extension()
+        } else {
+            file_extension
+        };
+        let file_label = if file_label.trim().is_empty() {
+            default_custom_file_label()
+        } else {
+            file_label.trim().to_string()
+        };
+        styles.push(CustomCitationStyle {
+            key,
+            label,
+            file_extension,
+            file_label,
+            template,
+        });
+    }
+    Ok(styles)
+}
+
+/// 使用占位符模板格式化多条文献
+pub fn format_template_items(items: &[&Item], template: &str) -> String {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| render_template_item(template, item, index + 1, items.len()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn render_template_item(template: &str, item: &Item, number: usize, total: usize) -> String {
+    let publication = &item.publication;
+    let replacements = [
+        ("{index}", number.to_string()),
+        ("{count}", total.to_string()),
+        (
+            "{authors_full}",
+            item.authors
+                .iter()
+                .map(full_name)
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            "{authors_last_first}",
+            item.authors
+                .iter()
+                .map(last_first)
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        ("{authors}", apa_authors(&item.authors)),
+        (
+            "{first_author}",
+            item.authors.first().map(last_first).unwrap_or_default(),
+        ),
+        ("{title}", item.title.trim().to_string()),
+        (
+            "{year}",
+            item.year
+                .map(|year| year.to_string())
+                .unwrap_or_else(|| "n.d.".to_string()),
+        ),
+        ("{venue}", item.venue.trim().to_string()),
+        ("{volume}", publication.volume.trim().to_string()),
+        ("{issue}", publication.issue.trim().to_string()),
+        ("{pages}", publication.pages.trim().to_string()),
+        ("{publisher}", publication.publisher.trim().to_string()),
+        ("{place}", publication.place.trim().to_string()),
+        ("{edition}", publication.edition.trim().to_string()),
+        ("{series}", publication.series.trim().to_string()),
+        ("{series_number}", publication.series_number.trim().to_string()),
+        (
+            "{journal_abbreviation}",
+            publication.journal_abbreviation.trim().to_string(),
+        ),
+        ("{issn}", publication.issn.trim().to_string()),
+        ("{isbn}", publication.isbn.trim().to_string()),
+        ("{language}", publication.language.trim().to_string()),
+        (
+            "{doi}",
+            item.identifiers
+                .get("doi")
+                .map(|doi| normalize_doi(doi))
+                .unwrap_or_default(),
+        ),
+        ("{doi_url}", doi_link(item).unwrap_or_default()),
+        (
+            "{url}",
+            item.identifiers
+                .get("url")
+                .map(|url| url.trim().to_string())
+                .unwrap_or_default(),
+        ),
+        ("{type}", item_type_name(&item.item_type).to_string()),
+        ("{keywords}", item.keywords.join(", ")),
+        ("{abstract}", item.abstract_text.trim().to_string()),
+        ("{notes}", item.notes.trim().to_string()),
+    ];
+
+    let mut text = template.to_string();
+    for (token, value) in replacements {
+        text = text.replace(token, &value);
+    }
+    clean_template_text(&text)
+}
+
+/// 清理缺失字段留下的空括号、重复标点和多余空格
+fn clean_template_text(text: &str) -> String {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let mut line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        for punctuation in [",", ".", ";", ":", ")", "]", "}", "?", "!"] {
+            line = line.replace(&format!(" {punctuation}"), punctuation);
+        }
+        loop {
+            let previous = line.clone();
+            for (from, to) in [
+                ("()", ""),
+                ("( )", ""),
+                ("[]", ""),
+                ("[ ]", ""),
+                (",,", ","),
+                (", ,", ","),
+                (";;", ";"),
+                ("; ;", ";"),
+                (",.", "."),
+                (", .", "."),
+                (",:", ":"),
+                (":.", "."),
+                (": .", "."),
+                ("..", "."),
+                (" ,", ","),
+                (" ;", ";"),
+                (" :", ":"),
+            ] {
+                line = line.replace(from, to);
+            }
+            if line == previous {
+                break;
+            }
+        }
+        let line = line
+            .trim()
+            .trim_start_matches(|ch: char| {
+                matches!(ch, ',' | ';' | ':' | '.' | '-' | '–' | '—')
+            })
+            .trim();
+        let line = line
+            .trim_end_matches(|ch: char| matches!(ch, ',' | ';' | ':'))
+            .trim();
+        if !line.is_empty() {
+            lines.push(line.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
+fn item_type_name(item_type: &ItemType) -> &'static str {
+    match item_type {
+        ItemType::JournalArticle => "期刊论文",
+        ItemType::ConferencePaper => "会议论文",
+        ItemType::Preprint => "预印本",
+        ItemType::Book => "图书",
+        ItemType::Dataset => "数据集",
+        ItemType::Software => "软件",
+        ItemType::Report => "报告",
+        ItemType::Other => "其他",
     }
 }
 
@@ -751,5 +1059,73 @@ mod tests {
         let gb = format_items(&items, CitationFormat::GbT7714);
         assert!(gb.starts_with("[1] "));
         assert!(gb.contains("\n\n[2] "));
+    }
+
+    #[test]
+    fn renders_custom_template_placeholders() {
+        let item = sample_item();
+        let text = format_template_items(
+            &[&item],
+            "[{index}] {authors_last_first}. \"{title}\", {venue}, {year}, \
+             {volume}({issue}): {pages}. DOI: {doi}",
+        );
+        assert_eq!(
+            text,
+            "[1] Vaswani, Ashish; Shazeer, Noam. \"Attention Is All You Need\", \
+             NeurIPS, 2017, 30(2): 5998-6008. DOI: 10.5555/attention"
+        );
+    }
+
+    #[test]
+    fn custom_template_drops_empty_field_punctuation() {
+        let item = Item::new("Only Title", ItemType::JournalArticle);
+        let text = format_template_items(
+            &[&item],
+            "{authors}. {title}. {venue}, {volume}({issue}): {pages}. {year}",
+        );
+        assert!(!text.contains("()"));
+        assert!(!text.contains(", ,"));
+        assert!(!text.contains(", :"));
+        assert!(text.contains("Only Title"));
+    }
+
+    #[test]
+    fn loads_custom_styles_and_skips_invalid_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("citation_styles.json");
+        fs::write(
+            &path,
+            r#"{
+  "styles": [
+    {
+      "key": "IEEE",
+      "label": "IEEE",
+      "file_extension": ".txt",
+      "template": "[{index}] {authors}. {title}. {venue}."
+    },
+    {
+      "key": "apa",
+      "label": "冲突的内置键",
+      "template": "{title}"
+    },
+    {
+      "key": "ieee",
+      "label": "重复键",
+      "template": "{title}"
+    },
+    {
+      "key": "empty",
+      "label": "缺少模板",
+      "template": "   "
+    }
+  ]
+}"#,
+        )
+        .unwrap();
+
+        let styles = load_custom_styles(&path).unwrap();
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].key, "ieee");
+        assert_eq!(styles[0].file_extension, "txt");
     }
 }
