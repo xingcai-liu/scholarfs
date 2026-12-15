@@ -76,8 +76,27 @@ pwsh ./scripts/package-browser.ps1
 | --- | --- |
 | `package-windows.ps1` | `ScholarFS-<版本>-windows-<架构>/`、同名 `.zip`，检测到 Inno Setup 时还会生成 `-setup.exe` |
 | `package-browser.ps1` | `ScholarFS-Connector-<版本>-windows-<架构>/` 与同名 `.zip` |
+| `release.ps1` | 可选自动更新版本号；调用前两套脚本，生成 `dist/SHA256SUMS.txt`，可选创建、推送标签 |
 
 常用参数：两套脚本都支持 `-Target aarch64-pc-windows-msvc` 指定目标架构、`-SkipBuild` 复用已有产物、`-NoZip` 不生成压缩包；`package-windows.ps1` 还支持 `-NoInstaller` 跳过安装程序。
+
+发布前推荐使用 `release.ps1`，它会校验版本、运行测试、打包并生成校验和；传入 `-Version` 时还会自动更新版本文件并提交。
+
+```powershell
+# 自动更新版本号，测试、打包、生成 SHA256，并创建 v0.3.0 标签
+pwsh ./scripts/release.ps1 -Version 0.3.0
+
+# 使用当前版本完整发布
+pwsh ./scripts/release.ps1
+
+# 只生成产物，不检查工作区、不创建标签（版本文件也不会提交）
+pwsh ./scripts/release.ps1 -Version 0.3.0 -NoTag
+
+# 创建标签后推送当前分支和标签到 gitee
+pwsh ./scripts/release.ps1 -Push
+```
+
+`-Version` 会同步更新 `Cargo.toml`、`Cargo.lock`、`browser/extension/manifest.json` 和 `README.md`；非 `-NoTag` 模式下会自动提交 `chore(release): 发布 v<版本>`。工作区存在未提交修改时，脚本会拒绝打标签。
 
 ## 使用
 
@@ -266,6 +285,7 @@ browser/
 scripts/
 ├─ package-windows.ps1     # 桌面端 + 插件打包
 ├─ package-browser.ps1     # 插件独立打包
+├─ release.ps1             # 发布校验、打包、校验和与标签
 └─ installer/ScholarFS.iss # Inno Setup 安装脚本
 ```
 
@@ -277,6 +297,7 @@ cargo test --workspace
 node --test browser/identify.test.mjs
 pwsh ./scripts/package-windows.ps1
 pwsh ./scripts/package-browser.ps1
+pwsh ./scripts/release.ps1 -NoTag
 ```
 
 更详细的设计说明见 [docs/软件设计方案.md](docs/软件设计方案.md)。
