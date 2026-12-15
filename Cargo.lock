@@ -6492,7 +6492,7 @@ dependencies = [
 
 [[package]]
 name = "scholarfs-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -6505,7 +6505,7 @@ dependencies = [
 
 [[package]]
 name = "scholarfs-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ScholarFS Connector",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "识别当前论文的 DOI 或 arXiv 编号，预览后保存到 ScholarFS 文献库。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuedc8jh977ZrjMrTdnfUS0dk7VvroHCzpB1GeWkMzGJ+nq2Kt5FK/USVnilhWeDTXBrt5DAPcFYRBB/6x7CayPYaRcxBNtvFjf1wBB0lOVihzsZPGp3XRBj4JbhfBcnWG2Uw5KVMh201Rejhom7ZDPD9pGadZQD015hfsoidg3qbX7Dv4WbwsN95PXgObVYWeZCv+JEEUYUnIyaukO1Ct/6p6sq30ytp3d3XyaNGVycQjM80PF1jSD3N2zNXXyBIIxlc5DBXqebovC80W5mx0hm2nsyDYd7PeBrdDYSaNZm+NlPHsDi4ixZIvcf+0F6yKfJzUHcijQ6e/38CMxmiyQIDAQAB",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
