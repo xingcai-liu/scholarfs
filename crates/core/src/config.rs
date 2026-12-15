@@ -9,6 +9,8 @@ pub const DIR_GROUPS: &str = "groups";
 pub const DIR_SUBJECTS: &str = "subjects";
 pub const DIR_DEFAULT_STORAGE: &str = "storage";
 pub const DIR_CACHE: &str = ".cache";
+/// 库内索引目录（标签索引等），供外部工具读取
+pub const DIR_INDEXES: &str = "indexes";
 pub const CONFIG_FILENAME: &str = "config.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,9 @@ pub struct LibraryPaths {
     /// 库内缓存目录（FTS 索引等），可随时删除重建
     pub cache: PathBuf,
     pub cache_extracted: PathBuf,
+    /// 库内索引目录：标签反查表等，外部智能体可直接读取
+    pub indexes: PathBuf,
+    pub tags_db: PathBuf,
     pub config_file: PathBuf,
 }
 
@@ -68,6 +73,7 @@ impl LibraryPaths {
         };
 
         let cache = root.join(DIR_CACHE);
+        let indexes = root.join(DIR_INDEXES);
         let paths = Self {
             items: root.join(DIR_ITEMS),
             groups: root.join(DIR_GROUPS),
@@ -75,6 +81,8 @@ impl LibraryPaths {
             storage: root.join(&config.storage_root),
             cache_extracted: cache.join("extracted_text"),
             cache,
+            tags_db: indexes.join("tags.sqlite"),
+            indexes,
             config_file,
             root,
         };
@@ -84,6 +92,7 @@ impl LibraryPaths {
         fs::create_dir_all(&paths.subjects)?;
         fs::create_dir_all(&paths.storage)?;
         fs::create_dir_all(&paths.cache_extracted)?;
+        fs::create_dir_all(&paths.indexes)?;
 
         Ok((paths, config))
     }

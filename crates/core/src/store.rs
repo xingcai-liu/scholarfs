@@ -1,10 +1,11 @@
 use crate::citation::CitationFormat;
 use crate::config::{LibraryConfig, LibraryPaths};
 use crate::models::{Attachment, Group, GroupKind, Item, Publication, ReadStatus, StorageMode};
+use crate::tags::{self, TagBucket, TagIndex, TagSummary};
 use chrono::Utc;
 use rayon::prelude::*;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -90,6 +91,12 @@ pub struct LibraryStore {
     pub groups: HashMap<String, Group>,
     /// 反向索引：item_id -> 所属 group_id 集合
     pub item_to_groups: HashMap<String, HashSet<String>>,
+    /// 内存标签反查表：归一化标签 -> 条目 ID 集合（关键词自动作为标签）
+    pub tags: BTreeMap<String, TagBucket>,
+    /// SQLite 标签索引；打开失败时为 None，仅影响外部按标签检索
+    tag_index: Option<TagIndex>,
+    /// 标签发生变化、待写入索引库的条目 ID，合并成一次事务提交
+    dirty_tag_items: HashSet<String>,
     /// 本进程写入的文件，供文件监听器过滤自身事件
     pub recent_writes: RecentWrites,
 }
@@ -118,14 +125,89 @@ impl LibraryStore {
             groups.insert(group.id.clone(), group);
         }
 
-        Ok(Self {
+        // 内存标签表按条目重建，保证外部直接改 JSON 后标签与索引一致
+        let mut tags: BTreeMap<String, TagBucket> = BTreeMap::new();
+        for item in items.values() {
+            tags::insert_item(&mut tags, item);
+        }
+
+        let mut store = Self {
             paths,
             config,
             items,
             groups,
             item_to_groups,
+            tags,
+            tag_index: None,
+            dirty_tag_items: HashSet::new(),
             recent_writes: Arc::new(Mutex::new(HashMap::new())),
-        })
+        };
+        store.rebuild_tag_index();
+        Ok(store)
+    }
+
+    /// 清空并整体重建标签索引库；失败时只影响外部按标签检索
+    fn rebuild_tag_index(&mut self) {
+        let index = match TagIndex::open(&self.paths) {
+            Ok(index) => index,
+            Err(err) => {
+                eprintln!("打开标签索引失败，外部按标签检索不可用: {err}");
+                return;
+            }
+        };
+        let mut index = index;
+        if let Err(err) = index.rebuild(self.items.values()) {
+            eprintln!("重建标签索引失败: {err}");
+            return;
+        }
+        self.tag_index = Some(index);
+        self.dirty_tag_items.clear();
+    }
+
+    /// 把变更过的条目标签写入索引库；无变更时不做任何 IO
+    pub fn flush_tag_index(&mut self) {
+        if self.dirty_tag_items.is_empty() {
+            return;
+        }
+        let Some(index) = self.tag_index.as_mut() else {
+            self.dirty_tag_items.clear();
+            return;
+        };
+        let dirty = std::mem::take(&mut self.dirty_tag_items);
+        let removed: Vec<String> = dirty
+            .iter()
+            .filter(|item_id| !self.items.contains_key(*item_id))
+            .cloned()
+            .collect();
+        let changed: Vec<Item> = dirty
+            .iter()
+            .filter_map(|item_id| self.items.get(item_id).cloned())
+            .collect();
+        if let Err(err) = index.sync(changed.iter(), &removed) {
+            eprintln!("写入标签索引失败: {err}");
+            // 保留脏标记，下次保存时再试
+            self.dirty_tag_items = dirty;
+        }
+    }
+
+    /// 左栏标签列表：按条目数倒序，同数量按名称排序
+    pub fn tag_summary(&self) -> Vec<TagSummary> {
+        let mut summary: Vec<TagSummary> = self
+            .tags
+            .iter()
+            .map(|(key, bucket)| TagSummary {
+                key: key.clone(),
+                display: bucket.display.clone(),
+                count: bucket.item_ids.len(),
+            })
+            .collect();
+        summary.sort_by(|left, right| {
+            right
+                .count
+                .cmp(&left.count)
+                .then_with(|| left.display.to_lowercase().cmp(&right.display.to_lowercase()))
+        });
+        summary
     }
 
     pub fn upsert_item(&mut self, mut item: Item) -> Result<(), StoreError> {
@@ -133,7 +215,17 @@ impl LibraryStore {
         let path = self.paths.items.join(format!("{}.json", item.id));
         write_json_atomic(&path, &item)?;
         self.track_write(&path);
-        self.items.insert(item.id.clone(), item);
+        let item_id = item.id.clone();
+        let old = self.items.insert(item_id.clone(), item.clone());
+        // 只有标签集合真正变化时才更新内存表与索引库
+        if old
+            .as_ref()
+            .map_or(true, |old| tags::effective_tags(old) != tags::effective_tags(&item))
+        {
+            tags::remove_item(&mut self.tags, &item_id);
+            tags::insert_item(&mut self.tags, &item);
+            self.dirty_tag_items.insert(item_id);
+        }
         Ok(())
     }
 
@@ -142,6 +234,8 @@ impl LibraryStore {
             .items
             .remove(item_id)
             .ok_or_else(|| StoreError::ItemNotFound(item_id.to_string()))?;
+        tags::remove_item(&mut self.tags, item_id);
+        self.dirty_tag_items.insert(item_id.to_string());
         let path = self.paths.items.join(format!("{item_id}.json"));
         if path.exists() {
             fs::remove_file(&path)?;
@@ -753,6 +847,16 @@ fn merge_item_fields(target: &mut Item, source: &Item) {
     for keyword in &source.keywords {
         if !target.keywords.contains(keyword) {
             target.keywords.push(keyword.clone());
+        }
+    }
+    for tag in &source.tags {
+        let normalized = tags::normalize_tag(tag);
+        if !target
+            .tags
+            .iter()
+            .any(|existing| tags::normalize_tag(existing) == normalized)
+        {
+            target.tags.push(tag.clone());
         }
     }
     if !source.notes.trim().is_empty()
@@ -1400,5 +1504,52 @@ mod tests {
         let reloaded = LibraryStore::open(dir.path()).unwrap();
         assert_eq!(reloaded.default_citation_format(), CitationFormat::GbT7714);
         assert_eq!(reloaded.config.default_citation_format, "gbt7714");
+    }
+
+    #[test]
+    fn test_tag_index_tracks_upsert_merge_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = LibraryStore::open(dir.path()).unwrap();
+
+        // 关键词自动成为标签，并写入库内 indexes/tags.sqlite
+        let mut first = Item::new("第一篇", ItemType::JournalArticle);
+        first.keywords = vec!["Transformer".into()];
+        let first_id = first.id.clone();
+        store.upsert_item(first).unwrap();
+        store.flush_tag_index();
+        assert!(store.tags["transformer"].item_ids.contains(&first_id));
+
+        let index = TagIndex::open(&store.paths).unwrap();
+        assert_eq!(
+            index.items_for_tag("transformer").unwrap(),
+            vec![first_id.clone()]
+        );
+
+        // 合并时标签取并集，被合并条目的标签不残留
+        let mut second = Item::new("第二篇", ItemType::JournalArticle);
+        second.tags = vec!["必读".into()];
+        let second_id = second.id.clone();
+        store.upsert_item(second).unwrap();
+        store.merge_items(&first_id, &[second_id.clone()]).unwrap();
+        store.flush_tag_index();
+        assert!(store.tags["必读"].item_ids.contains(&first_id));
+        assert!(!store.tags["必读"].item_ids.contains(&second_id));
+
+        // 删除条目后标签桶与索引库同步清理
+        store.delete_item(&first_id).unwrap();
+        store.flush_tag_index();
+        assert!(store.tags.is_empty());
+        let index = TagIndex::open(&store.paths).unwrap();
+        assert!(index.items_for_tag("transformer").unwrap().is_empty());
+        assert!(index.items_for_tag("必读").unwrap().is_empty());
+
+        // 重新打开库时索引从条目 JSON 重建
+        let mut again = Item::new("第三篇", ItemType::JournalArticle);
+        again.tags = vec!["重建".into()];
+        store.upsert_item(again).unwrap();
+        store.flush_tag_index();
+        let reloaded = LibraryStore::open(dir.path()).unwrap();
+        let index = TagIndex::open(&reloaded.paths).unwrap();
+        assert_eq!(index.items_for_tag("重建").unwrap().len(), 1);
     }
 }

@@ -146,6 +146,8 @@ pub fn commit_candidates(
             }
         }
     }
+    // 批量导入时逐条累积标签变更，结束前合并成一次索引事务
+    store.flush_tag_index();
     report
 }
 

@@ -1,6 +1,7 @@
 use crate::config::LibraryPaths;
 use crate::models::{Attachment, Item};
 use crate::store::LibraryStore;
+use crate::tags;
 use rusqlite::{Connection, params};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ impl SearchIndex {
                 authors_text(item),
                 item.venue,
                 item.abstract_text,
-                item.keywords.join(" "),
+                tags::effective_tags(item).join(" "),
                 fulltext.unwrap_or(""),
             ],
         )?;
@@ -99,7 +100,7 @@ impl SearchIndex {
                     authors_text(item),
                     item.venue,
                     item.abstract_text,
-                    item.keywords.join(" "),
+                    tags::effective_tags(item).join(" "),
                     fulltext,
                 ])?;
                 count += 1;

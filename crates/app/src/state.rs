@@ -5,6 +5,7 @@ use scholarfs_core::indexer::{self, SearchIndex};
 use scholarfs_core::importer::{self, ImportCandidate, ImportReport};
 use scholarfs_core::models::{Group, GroupKind, Item, ItemType, ReadStatus};
 use scholarfs_core::store::{LibraryStore, LocalizationResult, LocalizationSummary, StoreError};
+use scholarfs_core::tags;
 use scholarfs_core::watcher::LibraryChange;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -20,6 +21,8 @@ pub enum NavFilter {
     Analyzed,
     /// 某个自定义分组或学科分类
     Group(String),
+    /// 某个标签下的条目（存放归一化标签键）
+    Tag(String),
 }
 
 /// 文献库状态变化事件，供左中右三栏联动刷新
@@ -29,6 +32,8 @@ pub enum LibraryEvent {
     ItemsChanged,
     /// 分组树结构发生变化（新建、重命名、删除）
     GroupsChanged,
+    /// 标签集合发生变化（新增、删除、关键词更新）
+    TagsChanged,
     /// 导航过滤条件或搜索关键词发生变化
     FilterChanged,
     /// 当前选中的条目发生变化
@@ -99,6 +104,7 @@ impl LibraryState {
     pub fn filter_tree_id(&self) -> Option<SharedString> {
         match &self.filter {
             NavFilter::Group(id) => Some(SharedString::from(id.clone())),
+            NavFilter::Tag(key) => Some(SharedString::from(format!("tag:{key}"))),
             _ => None,
         }
     }
@@ -182,6 +188,7 @@ impl LibraryState {
         if deleted == 0 {
             return 0;
         }
+        self.store.flush_tag_index();
         self.checked_item_ids
             .retain(|id| !item_ids.iter().any(|removed| removed == id));
         if self
@@ -193,6 +200,7 @@ impl LibraryState {
         }
         self.recompute();
         self.changed(LibraryEvent::ItemsChanged, cx);
+        self.changed(LibraryEvent::TagsChanged, cx);
         deleted
     }
 
@@ -237,11 +245,13 @@ impl LibraryState {
         if summary.merged == 0 {
             return Ok(0);
         }
+        self.store.flush_tag_index();
         self.rebuild_index();
         self.checked_item_ids.clear();
         self.selected_item_id = Some(primary_id.to_string());
         self.recompute();
         self.changed(LibraryEvent::ItemsChanged, cx);
+        self.changed(LibraryEvent::TagsChanged, cx);
         Ok(summary.merged)
     }
 
@@ -255,15 +265,21 @@ impl LibraryState {
         let Some(mut item) = self.store.items.get(item_id).cloned() else {
             return false;
         };
+        let tags_before = tags::effective_tags(&item);
         if !importer::merge_candidate_into_item(&mut item, candidate) {
             return false;
         }
+        let tags_changed = tags_before != tags::effective_tags(&item);
         if self.store.upsert_item(item).is_err() {
             return false;
         }
+        self.store.flush_tag_index();
         self.reindex_item(item_id);
         self.recompute();
         self.changed(LibraryEvent::ItemRefreshed, cx);
+        if tags_changed {
+            self.changed(LibraryEvent::TagsChanged, cx);
+        }
         true
     }
 
@@ -373,14 +389,22 @@ impl LibraryState {
     /// 保存详情表单或 JSON 源码修改后的整条文献
     pub fn update_item(&mut self, item: Item, cx: &mut Context<Self>) {
         let item_id = item.id.clone();
-        if let Err(err) = self.store.upsert_item(item) {
+        let previous = self.store.items.get(&item_id).cloned();
+        let tags_before = previous.as_ref().map(tags::effective_tags);
+        if let Err(err) = self.store.upsert_item(item.clone()) {
             eprintln!("保存条目失败: {err}");
             return;
         }
+        self.store.flush_tag_index();
         self.reindex_item(&item_id);
-        // 标题、年份等字段会影响排序与搜索命中，需要重新计算过滤结果
-        self.recompute();
+        // 标题、年份等字段会影响排序与搜索命中，字段无关的修改不再重建整张列表
+        if listing_needs_refresh(previous.as_ref(), &item, &self.filter, &self.search_query) {
+            self.recompute();
+        }
         self.changed(LibraryEvent::ItemsChanged, cx);
+        if tags_before != Some(tags::effective_tags(&item)) {
+            self.changed(LibraryEvent::TagsChanged, cx);
+        }
     }
 
     /// 把拖入的文件复制到 storage/<item_id>/ 并绑定到条目
@@ -431,6 +455,7 @@ impl LibraryState {
         }
         self.recompute();
         self.changed(LibraryEvent::ItemsChanged, cx);
+        self.changed(LibraryEvent::TagsChanged, cx);
 
         if !self.store.config.auto_extract_pdf_text {
             return report;
@@ -502,6 +527,7 @@ impl LibraryState {
                 self.rebuild_index();
                 self.recompute();
                 self.changed(LibraryEvent::ItemsChanged, cx);
+                self.changed(LibraryEvent::TagsChanged, cx);
                 if change.groups {
                     self.changed(LibraryEvent::GroupsChanged, cx);
                 }
@@ -596,6 +622,14 @@ impl LibraryState {
         let existing_items = &self.store.items;
         self.checked_item_ids
             .retain(|id| existing_items.contains_key(id));
+        // 当前标签被删空后回到全部条目，避免停在一个不存在的标签上
+        let stale_tag = matches!(
+            &self.filter,
+            NavFilter::Tag(key) if !self.store.tags.contains_key(key)
+        );
+        if stale_tag {
+            self.filter = NavFilter::All;
+        }
         let mut ids: Vec<String> = match &self.filter {
             NavFilter::All => self.store.items.keys().cloned().collect(),
             NavFilter::Uncategorized => self.store.uncategorized_item_ids(),
@@ -618,6 +652,12 @@ impl LibraryState {
                         .cloned()
                         .collect()
                 })
+                .unwrap_or_default(),
+            NavFilter::Tag(key) => self
+                .store
+                .tags
+                .get(key)
+                .map(|bucket| bucket.item_ids.iter().cloned().collect())
                 .unwrap_or_default(),
         };
 
@@ -685,10 +725,53 @@ pub fn matches_query(item: &Item, query: &str) -> bool {
         || contains(&item.venue)
         || contains(&item.citekey)
         || item.keywords.iter().any(|keyword| contains(keyword))
+        || item.tags.iter().any(|tag| contains(tag))
         || item
             .authors
             .iter()
             .any(|author| contains(&author.first) || contains(&author.last))
+}
+
+/// 判断条目修改是否需要重建过滤/排序列表。
+/// 只有影响排序（标题/年份）、当前标签筛选归属或搜索命中的字段变化时才需要；
+/// 摘要、笔记、附件、出版信息等字段的编辑不再触发全量重排。
+fn listing_needs_refresh(
+    previous: Option<&Item>,
+    updated: &Item,
+    filter: &NavFilter,
+    query: &str,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    if previous.title != updated.title || previous.year != updated.year {
+        return true;
+    }
+    if matches!(filter, NavFilter::Analyzed)
+        && previous.agent_metadata.read_status != updated.agent_metadata.read_status
+    {
+        return true;
+    }
+    if let NavFilter::Tag(key) = filter {
+        let contains_tag = |item: &Item| {
+            tags::effective_tags(item)
+                .iter()
+                .any(|tag| tags::normalize_tag(tag) == *key)
+        };
+        if contains_tag(previous) != contains_tag(updated) {
+            return true;
+        }
+    }
+    if query.trim().is_empty() {
+        return false;
+    }
+    // 当前搜索命中的字段（含 FTS 的摘要）变化会影响结果集
+    previous.venue != updated.venue
+        || previous.citekey != updated.citekey
+        || previous.authors != updated.authors
+        || previous.abstract_text != updated.abstract_text
+        || previous.tags != updated.tags
+        || previous.keywords != updated.keywords
 }
 
 pub fn item_type_label(item_type: &ItemType) -> &'static str {

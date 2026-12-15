@@ -49,6 +49,8 @@ struct MetadataForm {
     series: Entity<InputState>,
     series_number: Entity<InputState>,
     keywords: Entity<InputState>,
+    /// 用户自定义标签（关键词会自动并入标签索引）
+    tags: Entity<InputState>,
     doi: Entity<InputState>,
     abstract_text: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
@@ -62,6 +64,7 @@ impl MetadataForm {
         item.year = self.year.read(cx).value().trim().parse::<i32>().ok();
         item.venue = self.venue.read(cx).value().trim().to_string();
         item.keywords = split_list(&self.keywords.read(cx).value());
+        item.tags = split_list(&self.tags.read(cx).value());
         item.abstract_text = self.abstract_text.read(cx).value().to_string();
 
         let publication = &mut item.publication;
@@ -129,6 +132,8 @@ impl MetadataForm {
         set(&self.series_number, &publication.series_number, window, cx);
         self.keywords
             .update(cx, |state, cx| state.set_value(item.keywords.join("、"), window, cx));
+        self.tags
+            .update(cx, |state, cx| state.set_value(item.tags.join("、"), window, cx));
         self.doi.update(cx, |state, cx| {
             state.set_value(item.identifiers.get("doi").cloned().unwrap_or_default(), window, cx)
         });
@@ -322,6 +327,11 @@ impl DetailPanel {
                 .default_value(item.keywords.join("、"))
                 .placeholder("关键词，用逗号分隔")
         });
+        let tags = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(item.tags.join("、"))
+                .placeholder("自定义标签，用逗号分隔；关键词会自动作为标签")
+        });
         let doi = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(item.identifiers.get("doi").cloned().unwrap_or_default())
@@ -353,6 +363,7 @@ impl DetailPanel {
             &series,
             &series_number,
             &keywords,
+            &tags,
             &doi,
         ] {
             subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
@@ -404,6 +415,7 @@ impl DetailPanel {
             series,
             series_number,
             keywords,
+            tags,
             doi,
             abstract_text,
             _subscriptions: subscriptions,
@@ -671,6 +683,10 @@ impl DetailPanel {
             .when(show_all || !item.keywords.is_empty(), |this| {
                 this.child(field("关键词", &form.keywords))
             })
+            .when(
+                show_all || !item.tags.is_empty() || !item.keywords.is_empty(),
+                |this| this.child(field("标签", &form.tags)),
+            )
             .when(show_all || !item.abstract_text.trim().is_empty(), |this| {
                 this.child(textarea_field("摘要", &form.abstract_text))
             });

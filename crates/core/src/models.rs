@@ -178,6 +178,9 @@ pub struct Item {
     pub identifiers: HashMap<String, String>,
     #[serde(default)]
     pub abstract_text: String,
+    /// 用户自定义标签；keywords 在建立标签索引时自动视为默认标签
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub keywords: Vec<String>,
     #[serde(default)]
@@ -205,6 +208,7 @@ impl Item {
             publication: Publication::default(),
             identifiers: HashMap::new(),
             abstract_text: String::new(),
+            tags: Vec::new(),
             keywords: Vec::new(),
             attachments: Vec::new(),
             notes: String::new(),

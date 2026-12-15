@@ -14,13 +14,16 @@ use crate::state::{DraggedItemIds, LibraryEvent, LibraryState, NavFilter};
 
 const SECTION_SUBJECTS: &str = "__section_subjects";
 const SECTION_GROUPS: &str = "__section_groups";
+const SECTION_TAGS: &str = "__section_tags";
+/// 标签节点的树 ID 前缀，避免与分组 ID 冲突
+const TAG_NODE_PREFIX: &str = "tag:";
 
 /// 左栏：智能视图 + 学科分类树 + 自定义分组树
 pub struct SidebarPanel {
     library: Entity<LibraryState>,
     tree: Entity<TreeState>,
     renaming: Option<RenameState>,
-    /// 被用户收起的节点（分组或分区），默认全部展开
+    /// 被用户收起的节点（分组或分区），标签分区默认收起
     collapsed: HashSet<String>,
     _rename_sub: Option<Subscription>,
     _library_sub: Subscription,
@@ -35,11 +38,16 @@ struct RenameState {
 
 impl SidebarPanel {
     pub fn new(library: Entity<LibraryState>, cx: &mut Context<Self>) -> Self {
-        let items = build_tree_items(&library.read(cx), &HashSet::new());
+        // 关键词会自动成为标签，数量可能很多，标签分区默认收起
+        let collapsed: HashSet<String> = HashSet::from([SECTION_TAGS.to_string()]);
+        let items = build_tree_items(&library.read(cx), &collapsed);
         let tree = cx.new(|cx| TreeState::new(cx).items(items));
 
         let library_events = cx.subscribe(&library, |this, _, event: &LibraryEvent, cx| {
-            if matches!(event, LibraryEvent::GroupsChanged) {
+            if matches!(
+                event,
+                LibraryEvent::GroupsChanged | LibraryEvent::TagsChanged
+            ) {
                 this.rebuild_tree(cx);
             }
             cx.notify();
@@ -62,7 +70,7 @@ impl SidebarPanel {
             library,
             tree,
             renaming: None,
-            collapsed: HashSet::new(),
+            collapsed,
             _rename_sub: None,
             _library_sub: library_events,
             _tree_sub: tree_events,
@@ -79,7 +87,7 @@ impl SidebarPanel {
         });
     }
 
-    /// 展开/收起一个节点（+ / - 按钮）
+    /// 展开/收起一个节点（➕ / ➖ 按钮）
     fn toggle_group(&mut self, id: String, cx: &mut Context<Self>) {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
@@ -221,11 +229,11 @@ impl Render for SidebarPanel {
                 active == NavFilter::Analyzed,
                 "nav-analyzed",
             ))
+            .child(section_divider())
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .mt_2()
                     .child(
                         Tree::new(&self.tree, move |_ix, entry, _selected, _window, cx| {
                             render_tree_row(
@@ -244,6 +252,17 @@ impl Render for SidebarPanel {
                     ),
             )
     }
+}
+
+/// 导航分类之间的浅色分割线，与面板边框保持同一视觉层级
+fn section_divider() -> AnyElement {
+    div()
+        .h(px(1.0))
+        .mx_3()
+        .my_1()
+        .flex_none()
+        .bg(rgb(0xe2e2e5))
+        .into_any_element()
 }
 
 fn nav_row(
@@ -291,6 +310,83 @@ fn render_tree_row(
     let label = entry.item().label.clone();
     let depth = entry.depth();
 
+    if id.as_ref() == SECTION_TAGS {
+        let expanded = !collapsed.contains(id.as_ref());
+        let toggle_id = id.to_string();
+        return ListItem::new(ElementId::Name(id))
+            .h(px(30.0))
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(rgb(0xe2e2e5))
+                    .child(expand_indicator(sidebar, toggle_id, expanded))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child(label),
+                    ),
+            );
+    }
+
+    // 标签节点：点击后中栏只显示该标签下的条目（关键词自动计入标签）
+    if let Some(tag_key) = id.as_ref().strip_prefix(TAG_NODE_PREFIX) {
+        let tag_key = tag_key.to_string();
+        let count = library
+            .read(cx)
+            .store
+            .tags
+            .get(&tag_key)
+            .map(|bucket| bucket.item_ids.len())
+            .unwrap_or(0);
+        let click_library = library.clone();
+        let filter = NavFilter::Tag(tag_key.clone());
+        return ListItem::new(ElementId::Name(id))
+            .h(px(28.0))
+            .child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!("tag-{tag_key}"))))
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(6.0 + depth as f32 * 12.0))
+                    .overflow_hidden()
+                    .on_click(move |_, _, cx| {
+                        click_library
+                            .update(cx, |state, cx| state.set_filter(filter.clone(), cx));
+                    })
+                    .child(expand_spacer())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_sm()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(rgb(0x8a8a90))
+                            .child(count.to_string()),
+                    ),
+            );
+    }
     if id.as_ref() == SECTION_SUBJECTS || id.as_ref() == SECTION_GROUPS {
         let kind = if id.as_ref() == SECTION_SUBJECTS {
             GroupKind::Subject
@@ -301,6 +397,8 @@ fn render_tree_row(
         let add_sidebar = sidebar.clone();
         let add_id = id.clone();
         let expanded = !collapsed.contains(id.as_ref());
+        // 学科分类紧跟工具栏，不需要额外分割线；自定义分组与标签分区之间加线
+        let divider = id.as_ref() != SECTION_SUBJECTS;
 
         return ListItem::new(ElementId::Name(id.clone()))
             .h(px(30.0))
@@ -311,6 +409,9 @@ fn render_tree_row(
                     .flex()
                     .items_center()
                     .gap_1()
+                    .when(divider, |this| {
+                        this.border_t_1().border_color(rgb(0xe2e2e5))
+                    })
                     .child(expand_indicator(sidebar, id.to_string(), expanded))
                     .child(
                         div()
@@ -339,7 +440,7 @@ fn render_tree_row(
                                     panel.begin_rename(group_id, name, window, cx)
                                 });
                             })
-                            .child("+"),
+                            .child("➕"),
                     ),
             );
     }
@@ -421,7 +522,7 @@ fn render_tree_row(
         )
 }
 
-/// 折叠指示器：有子节点时显示 + / -，点击只切换展开状态，不改变当前筛选
+/// 折叠指示器：有子节点时显示 ➕ / ➖，点击只切换展开状态，不改变当前筛选
 fn expand_indicator(
     sidebar: &Entity<SidebarPanel>,
     node_id: String,
@@ -446,7 +547,7 @@ fn expand_indicator(
             let node_id = node_id.clone();
             sidebar.update(cx, |panel, cx| panel.toggle_group(node_id, cx));
         })
-        .child(if expanded { "-" } else { "+" })
+        .child(if expanded { "➖" } else { "➕" })
         .into_any_element()
 }
 
@@ -538,6 +639,7 @@ fn build_tree_items(state: &LibraryState, collapsed: &HashSet<String>) -> Vec<Tr
         .values()
         .filter(|group| group.kind == GroupKind::Collection)
         .count();
+    let tags = state.store.tag_summary();
 
     vec![
         TreeItem::new(SECTION_SUBJECTS, format!("学科分类 ({subject_count})"))
@@ -551,6 +653,18 @@ fn build_tree_items(state: &LibraryState, collapsed: &HashSet<String>) -> Vec<Tr
                 None,
                 collapsed,
             )),
+        TreeItem::new(SECTION_TAGS, format!("标签 ({})", tags.len()))
+            .expanded(!collapsed.contains(SECTION_TAGS))
+            .children(
+                tags.into_iter()
+                    .map(|tag| {
+                        TreeItem::new(
+                            format!("{TAG_NODE_PREFIX}{}", tag.key),
+                            tag.display,
+                        )
+                    })
+                    .collect::<Vec<TreeItem>>(),
+            ),
     ]
 }
 

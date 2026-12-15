@@ -6,4 +6,5 @@ pub mod importer;
 pub mod indexer;
 pub mod models;
 pub mod store;
+pub mod tags;
 pub mod watcher;
