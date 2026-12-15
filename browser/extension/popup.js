@@ -23,7 +23,7 @@ const status = element("status");
 
 /** @param {Preview | Saved | {error: string}} data @returns {Preview | Saved} */
 function validate(data) {
-  if (!data || typeof data !== "object") throw new Error("ScholarFS 未返回有效数据。");
+  if (!data || typeof data !== "object") throw new Error("索栈 ScholarFS 未返回有效数据。");
   if ("error" in data && typeof data.error === "string") throw new Error(data.error);
   if ("type" in data) {
     if (data.type === "saved" && typeof data.created === "boolean") return data;
@@ -34,7 +34,7 @@ function validate(data) {
         && Array.isArray(data.groups) && data.groups.every(g => g && typeof g.id === "string"
           && g.id && typeof g.label === "string")) return data;
   }
-  throw new Error("文献数据不完整，请检查 ScholarFS 和插件版本。");
+  throw new Error("文献数据不完整，请检查索栈 ScholarFS 和插件版本。");
 }
 
 class Connector {
@@ -46,7 +46,7 @@ class Connector {
     return new Promise((resolve, reject) => {
       const disconnect = () => {
         const reason = chrome.runtime.lastError?.message || "连接已关闭";
-        reject(new Error("请确认已安装并启动新版 ScholarFS，然后重新预览。" + reason));
+        reject(new Error("请确认已安装并启动新版索栈 ScholarFS，然后重新预览。" + reason));
       };
       port.onDisconnect.addListener(disconnect);
       port.onMessage.addListener(function receive(data) {

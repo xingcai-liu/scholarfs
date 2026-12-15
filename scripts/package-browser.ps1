@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-构建并打包 ScholarFS 浏览器连接器（Chrome / Edge 扩展与 Native Messaging 主机）。
+构建并打包索栈 ScholarFS 浏览器连接器（Chrome / Edge 扩展与 Native Messaging 主机）。
 
 .DESCRIPTION
 编译 scholarfs-connector，连同 browser/ 下的扩展、Native Messaging 清单与注册脚本
@@ -118,7 +118,7 @@ try {
     Write-Host "打包完成：$packageDir" -ForegroundColor Green
     Write-Host '1. 解压或移动目录后运行一次 ./Register-Connector.ps1 注册 Native Messaging 主机'
     Write-Host '2. 在 chrome://extensions 或 edge://extensions 开启开发者模式，加载已解压的扩展程序并选择 extension 目录'
-    Write-Host '3. 启动 ScholarFS 后打开论文详情页，点击扩展图标保存文献'
+    Write-Host '3. 启动索栈 ScholarFS 后打开论文详情页，点击扩展图标保存文献'
     if (-not $NoZip) {
         Write-Host "压缩包：$zipPath" -ForegroundColor Green
     }

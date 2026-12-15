@@ -15,7 +15,7 @@ use workspace::Workspace;
 
 fn main() {
     let default_lib = PathBuf::from("./MyScholarLibrary");
-    let store = LibraryStore::open(&default_lib).expect("初始化 ScholarFS 文献库失败");
+    let store = LibraryStore::open(&default_lib).expect("初始化索栈 ScholarFS 文献库失败");
 
     application()
         .with_assets(gpui_kit::assets::Assets)
@@ -32,7 +32,7 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("ScholarFS".into()),
+                        title: Some("索栈 ScholarFS".into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

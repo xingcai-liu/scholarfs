@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-构建并打包 ScholarFS 的 Windows 版本。
+构建并打包索栈 ScholarFS 的 Windows 版本。
 
 .DESCRIPTION
 编译桌面应用和 Native Messaging 主机，连同浏览器扩展整理到

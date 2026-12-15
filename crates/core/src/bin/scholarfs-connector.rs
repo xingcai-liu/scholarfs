@@ -14,5 +14,5 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(not(windows))]
 fn main() -> anyhow::Result<()> {
-    anyhow::bail!("ScholarFS Connector 目前仅支持 Windows")
+    anyhow::bail!("索栈 ScholarFS Connector 目前仅支持 Windows")
 }

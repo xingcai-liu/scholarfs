@@ -1,12 +1,12 @@
-; ScholarFS Windows 安装程序（Inno Setup 6）
+﻿; 索栈 ScholarFS Windows 安装程序（Inno Setup 6）
 ; 由 scripts/package-windows.ps1 通过 /D 传入版本、产物目录与输出文件名。
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 
 #ifndef SourceDir
-  #define SourceDir "..\..\dist\ScholarFS-0.2.0-windows-x64"
+  #define SourceDir "..\..\dist\ScholarFS-0.3.0-windows-x64"
 #endif
 
 #ifndef OutputDir
@@ -23,12 +23,12 @@
 
 [Setup]
 AppId={{8F4D8D6E-3B7A-4F5E-9C1D-2A6B7C8D9E0F}
-AppName=ScholarFS
+AppName=索栈 ScholarFS
 AppVersion={#AppVersion}
-AppVerName=ScholarFS {#AppVersion}
-AppPublisher=ScholarFS
+AppVerName=索栈 ScholarFS {#AppVersion}
+AppPublisher=索栈 ScholarFS
 DefaultDirName={localappdata}\Programs\ScholarFS
-DefaultGroupName=ScholarFS
+DefaultGroupName=索栈 ScholarFS
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
@@ -55,10 +55,10 @@ Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\org.scholarfs.c
 Root: HKCU; Subkey: "Software\Microsoft\Edge\NativeMessagingHosts\org.scholarfs.connector"; ValueType: string; ValueName: ""; ValueData: "{app}\native-host.json"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Icons]
-Name: "{group}\ScholarFS"; Filename: "{app}\ScholarFS.exe"
-Name: "{group}\ScholarFS Connector"; Filename: "{app}\extension"
-Name: "{group}\Uninstall ScholarFS"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\ScholarFS"; Filename: "{app}\ScholarFS.exe"; Tasks: desktopicon
+Name: "{group}\索栈 ScholarFS"; Filename: "{app}\ScholarFS.exe"
+Name: "{group}\索栈 ScholarFS Connector"; Filename: "{app}\extension"
+Name: "{group}\卸载索栈 ScholarFS"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\索栈 ScholarFS"; Filename: "{app}\ScholarFS.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ScholarFS.exe"; Description: "{cm:LaunchProgram,ScholarFS}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ScholarFS.exe"; Description: "{cm:LaunchProgram,索栈 ScholarFS}"; Flags: nowait postinstall skipifsilent

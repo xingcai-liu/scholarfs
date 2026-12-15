@@ -74,7 +74,7 @@ pub fn relay(origin: &str, input: &mut impl Read, output: &mut impl Write) -> Re
         return Ok(());
     };
     let mut stream = UnixStream::connect(socket_path()?)
-        .context("无法连接 ScholarFS，请先启动支持浏览器导入的桌面版")?;
+        .context("无法连接索栈 ScholarFS，请先启动支持浏览器导入的桌面版")?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     exchange(&mut stream, &preview, output)?;
@@ -87,7 +87,7 @@ pub fn relay(origin: &str, input: &mut impl Read, output: &mut impl Write) -> Re
 fn exchange(stream: &mut UnixStream, request: &[u8], output: &mut impl Write) -> Result<()> {
     write_frame(stream, request)?;
     let body =
-        read_frame(stream, RESPONSE_LIMIT)?.context("与 ScholarFS 的连接已关闭，请重新预览")?;
+        read_frame(stream, RESPONSE_LIMIT)?.context("与索栈 ScholarFS 的连接已关闭，请重新预览")?;
     write_frame(output, &body)
 }
 

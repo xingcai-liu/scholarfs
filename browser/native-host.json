@@ -1,6 +1,6 @@
 {
   "name": "org.scholarfs.connector",
-  "description": "ScholarFS Connector",
+  "description": "索栈 ScholarFS Connector",
   "path": "scholarfs-connector.exe",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://chklkgegddlaikppalekhjgcjnhifbej/"]

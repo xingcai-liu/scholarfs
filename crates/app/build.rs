@@ -18,9 +18,9 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     // winresource 默认资源 ID 为 1，与 GPUI Windows 后端的 LoadImageW(..., 1) 对齐
     resource.set_icon(&icon.to_string_lossy());
-    resource.set("ProductName", "ScholarFS");
-    resource.set("FileDescription", "ScholarFS 文献管理器");
-    resource.set("LegalCopyright", "ScholarFS");
+    resource.set("ProductName", "索栈 ScholarFS");
+    resource.set("FileDescription", "索栈 ScholarFS 学术文献库");
+    resource.set("LegalCopyright", "索栈 ScholarFS");
     resource.set("ProductVersion", env!("CARGO_PKG_VERSION"));
     resource.set("FileVersion", env!("CARGO_PKG_VERSION"));
     resource

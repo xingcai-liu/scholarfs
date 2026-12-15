@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $manifestPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'native-host.json')).Path
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($manifest.name -ne 'org.scholarfs.connector' -or $manifest.path -ne 'scholarfs-connector.exe') {
-    throw "Invalid ScholarFS host manifest: $manifestPath"
+    throw "索栈 ScholarFS 主机清单无效：$manifestPath"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $manifest.path) -PathType Leaf)) {
     throw "Missing scholarfs-connector.exe in $PSScriptRoot"

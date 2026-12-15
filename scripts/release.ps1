@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-构建 ScholarFS 发布产物、生成校验和并创建 Git 标签。
+构建索栈 ScholarFS 发布产物、生成校验和并创建 Git 标签。
 
 .DESCRIPTION
 发布流程：
@@ -394,7 +394,7 @@ try {
             Write-Host "标签 $tag 已存在并指向当前提交。" -ForegroundColor Yellow
         }
         else {
-            Invoke-Git -GitArgs @('tag', '-a', $tag, '-m', "ScholarFS $tag")
+            Invoke-Git -GitArgs @('tag', '-a', $tag, '-m', "索栈 ScholarFS $tag")
             Write-Host "已创建标签：$tag" -ForegroundColor Green
         }
 

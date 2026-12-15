@@ -1,11 +1,13 @@
-# ScholarFS
+# 索栈 ScholarFS
 
-ScholarFS 是一款本地优先的文献管理桌面应用，面向科研工作流与 AI 智能体：文献以纯 JSON 文件保存，界面用 Rust + GPUI 构建，并内置全文检索、PDF 文本抽取、引文导出和 Chrome / Edge 浏览器连接器。
+> 本地优先的学术文献栈。
 
-数据完全保存在本机，不依赖云端账号；外部程序或智能体可以直接读写文献库中的 JSON 文件，ScholarFS 会监听文件变化并自动刷新界面。除按 DOI / arXiv 抓取元数据时会访问 Crossref 与 arXiv 外，应用不需要联网。
+索栈 ScholarFS（以下简称索栈）是一款本地优先的文献管理桌面应用，面向科研工作流与 AI 智能体：文献以纯 JSON 文件保存，界面用 Rust + GPUI 构建，并内置全文检索、PDF 文本抽取、引文导出和 Chrome / Edge 浏览器连接器。产品中文名为「索栈」，为兼容现有脚本和下载链接，可执行文件与发布包仍沿用 `ScholarFS` 命名。
+
+数据完全保存在本机，不依赖云端账号；外部程序或智能体可以直接读写文献库中的 JSON 文件，索栈会监听文件变化并自动刷新界面。除按 DOI / arXiv 抓取元数据时会访问 Crossref 与 arXiv 外，应用不需要联网。
 
 - 仓库：<https://gitee.com/xingcailiu/scholarfs>
-- 许可证：Apache-2.0
+- 许可证：木兰宽松许可证，第2版（Mulan PSL v2）
 - 当前版本：0.3.0（Windows）
 
 ## 功能概览
@@ -83,14 +85,14 @@ pwsh ./scripts/package-browser.ps1
 发布前推荐使用 `release.ps1`，它会校验版本、运行测试、打包并生成校验和；传入 `-Version` 时还会自动更新版本文件并提交。
 
 ```powershell
-# 自动更新版本号，测试、打包、生成 SHA256，并创建 v0.3.0 标签
-pwsh ./scripts/release.ps1 -Version 0.3.0
+# 自动更新版本号，测试、打包、生成 SHA256，并创建 v0.3.1 标签
+pwsh ./scripts/release.ps1 -Version 0.3.1
 
 # 使用当前版本完整发布
 pwsh ./scripts/release.ps1
 
 # 只生成产物，不检查工作区、不创建标签（版本文件也不会提交）
-pwsh ./scripts/release.ps1 -Version 0.3.0 -NoTag
+pwsh ./scripts/release.ps1 -Version 0.3.1 -NoTag
 
 # 创建标签后推送当前分支和标签到 gitee
 pwsh ./scripts/release.ps1 -Push
@@ -213,7 +215,7 @@ MyScholarLibrary/
 
 文献库固定为启动工作目录下的 `MyScholarLibrary/`，界面中只能修改附件存储目录。通过开始菜单或双击 `ScholarFS.exe` 启动时，该目录即程序所在目录；从其他工作目录启动会生成新的文献库。
 
-## 浏览器插件（ScholarFS Connector）
+## 浏览器插件（索栈 ScholarFS Connector）
 
 插件用于在论文页面直接保存文献，由以下部分组成：
 
@@ -228,32 +230,32 @@ MyScholarLibrary/
 
 ### 安装插件
 
-1. 安装或解压 ScholarFS。
+1. 安装或解压索栈。
    - 安装版：Native Messaging 主机已自动注册。
    - 便携版 / 独立插件包：运行一次 `Register-Connector.ps1`。
 2. 打开 `chrome://extensions` 或 `edge://extensions`，开启「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择 `extension` 文件夹：
-   - 安装版默认位于 `%LOCALAPPDATA%\Programs\ScholarFS\extension`，也可从开始菜单的 ScholarFS Connector 快捷方式打开。
+   - 安装版默认位于 `%LOCALAPPDATA%\Programs\ScholarFS\extension`，也可从开始菜单的索栈 ScholarFS Connector 快捷方式打开。
    - 便携版或独立插件包位于解压目录的 `extension`。
-4. 加载完成后扩展图标会出现在浏览器工具栏；启动 ScholarFS 即可使用。
+4. 加载完成后扩展图标会出现在浏览器工具栏；启动索栈即可使用。
 
 当前通过开发者模式加载（未提供应用商店安装包）。移动便携版或独立插件包目录后，若无法连接，重新运行 `Register-Connector.ps1` 即可。
 
 ### 使用插件保存文献
 
 1. 在浏览器中打开论文详情页（出版社页面、`doi.org`、`arxiv.org` 或 PDF 页面）。
-2. 点击工具栏中的 ScholarFS 图标。插件会读取页面的 DOI / arXiv 元数据：
+2. 点击工具栏中的索栈图标。插件会读取页面的 DOI / arXiv 元数据：
    - 识别到唯一编号时自动预览。
    - 识别到多个编号时，从输入框下拉列表中选择。
    - 未识别到时可手动粘贴 DOI、arXiv 编号或链接。
 3. 核对标题、作者、期刊与年份，选择保存位置（文献库或某个分组）。
 4. 点击「保存到文献库」。桌面端会执行查重与合并，并给出「已保存」或「文献已存在，已合并」的结果。
 
-插件只读取当前标签页的论文元数据，不传输网页正文、Cookie 或 PDF；元数据查询由桌面端发往 Crossref 或 arXiv。同一用户同时打开多个 ScholarFS 实例时，只有最先启动的实例接收浏览器导入，保存前请核对弹窗中显示的库名。
+插件只读取当前标签页的论文元数据，不传输网页正文、Cookie 或 PDF；元数据查询由桌面端发往 Crossref 或 arXiv。同一用户同时打开多个索栈实例时，只有最先启动的实例接收浏览器导入，保存前请核对弹窗中显示的库名。
 
 ### 卸载插件
 
-1. 在扩展管理页面移除 ScholarFS Connector。
+1. 在扩展管理页面移除索栈 ScholarFS Connector。
 2. 安装版卸载时会自动删除注册表项；便携版可手动删除：
 
 ```powershell
@@ -265,10 +267,10 @@ Remove-Item 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\org.scholarfs.co
 
 | 现象 | 处理 |
 | --- | --- |
-| 提示「请确认已安装并启动新版 ScholarFS」 | 先启动桌面端；便携版移动目录后重新运行 `Register-Connector.ps1` |
-| 提示「已有 ScholarFS 实例接收浏览器导入」 | 关闭其他 ScholarFS 实例，只保留一个 |
+| 提示「请确认已安装并启动新版索栈」 | 先启动桌面端；便携版移动目录后重新运行 `Register-Connector.ps1` |
+| 提示「已有索栈实例接收浏览器导入」 | 关闭其他索栈实例，只保留一个 |
 | 未能识别论文编号 | 手动粘贴 DOI、arXiv 编号或文章链接后点击「预览」 |
-| 保存后找不到条目 | 查看弹窗显示的库名，确认文献库与当前打开的 ScholarFS 一致 |
+| 保存后找不到条目 | 查看弹窗显示的库名，确认文献库与当前打开的索栈一致 |
 | 插件列表中没有图标 | 确认已在扩展管理页启用，并将扩展固定到工具栏 |
 
 ## 开发

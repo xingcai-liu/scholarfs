@@ -33,7 +33,7 @@ impl Connector {
             .write(true)
             .open(path.with_extension("lock"))?;
         lock.try_lock()
-            .context("已有 ScholarFS 实例接收浏览器导入，或通信目录不可用")?;
+            .context("已有索栈 ScholarFS 实例接收浏览器导入，或通信目录不可用")?;
         // 获得独占锁后才能清理上次退出遗留的套接字。
         if path.try_exists()? {
             fs::remove_file(&path)?;
@@ -179,10 +179,10 @@ fn respond(
     let (reply, result) = mpsc::channel();
     sender
         .try_send(LibraryRequest { action, reply })
-        .map_err(|err| anyhow::anyhow!("无法提交到 ScholarFS，{err}"))?;
+        .map_err(|err| anyhow::anyhow!("无法提交到索栈 ScholarFS，{err}"))?;
     let response = result
         .recv_timeout(TIMEOUT)
-        .context("ScholarFS 未及时响应，请检查文献库")??;
+        .context("索栈 ScholarFS 未及时响应，请检查文献库")??;
     write_frame(stream, &serde_json::to_vec(&response)?)
 }
 
