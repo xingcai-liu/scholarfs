@@ -617,6 +617,7 @@ impl Render for ItemTablePanel {
         let import_panel = panel.clone();
         let zotero_panel = panel.clone();
         let doi_panel = panel.clone();
+        let doi_menu_panel = panel.clone();
         let actions_panel = panel.clone();
         let checked_count = self.library.read(cx).checked_item_ids.len();
         let count_label = if checked_count > 0 {
@@ -652,26 +653,52 @@ impl Render for ItemTablePanel {
                             .text_color(rgb(0x8a8a90))
                             .child(count_label.clone()),
                     )
-                    .child(Button::new("import-ris").small().label("导入").on_click(
-                        move |_, _, cx| {
-                            let _ = import_panel
-                                .update(cx, |this, cx| this.start_import_dialog(cx));
-                        },
-                    ))
                     .child(
-                        Button::new("import-zotero").small().label("Zotero").on_click(
-                            move |_, _, cx| {
-                                let _ = zotero_panel
-                                    .update(cx, |this, cx| this.start_zotero_dialog(cx));
-                            },
-                        ),
+                        // 导入入口：直接点击默认按剪贴板 DOI / arXiv 抓取，其余方式收进下拉菜单
+                        DropdownButton::new("import-menu")
+                            .small()
+                            .button(
+                                Button::new("import-button")
+                                    .small()
+                                    .label("导入")
+                                    .on_click(move |_, _, cx| {
+                                        let _ = doi_panel
+                                            .update(cx, |this, cx| this.fetch_from_clipboard(cx));
+                                    }),
+                            )
+                            .dropdown_menu(move |menu, _window, _cx| {
+                                let file_panel = import_panel.clone();
+                                let zotero_items_panel = zotero_panel.clone();
+                                let doi_items_panel = doi_menu_panel.clone();
+                                menu.item(
+                                    PopupMenuItem::new("从文件导入（RIS / BibTeX）").on_click(
+                                        move |_, _, cx| {
+                                            let _ = file_panel.update(cx, |this, cx| {
+                                                this.start_import_dialog(cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new("从 Zotero 导入").on_click(
+                                        move |_, _, cx| {
+                                            let _ = zotero_items_panel.update(cx, |this, cx| {
+                                                this.start_zotero_dialog(cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new("从剪贴板抓取 DOI / arXiv").on_click(
+                                        move |_, _, cx| {
+                                            let _ = doi_items_panel.update(cx, |this, cx| {
+                                                this.fetch_from_clipboard(cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            }),
                     )
-                    .child(Button::new("fetch-doi").small().label("DOI").on_click(
-                        move |_, _, cx| {
-                            let _ = doi_panel
-                                .update(cx, |this, cx| this.fetch_from_clipboard(cx));
-                        },
-                    ))
                     .child(Button::new("new-item").small().label("新建").on_click(
                         move |_, _, cx| {
                             library.update(cx, |state, cx| {
