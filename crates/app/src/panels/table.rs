@@ -65,9 +65,15 @@ impl ItemTablePanel {
                     | LibraryEvent::FilterChanged
                     | LibraryEvent::GroupsChanged
                     | LibraryEvent::CheckedChanged
-                    | LibraryEvent::ItemRefreshed
+                    | LibraryEvent::ItemRefreshed { .. }
             ) {
                 this.table.update(cx, |state, cx| state.refresh(cx));
+            }
+            if let LibraryEvent::PdfFetched { error, .. } = event {
+                this.status = Some(match error {
+                    Some(err) => format!("获取 PDF 失败：{err}").into(),
+                    None => "PDF 已下载并归档为附件".into(),
+                });
             }
             cx.notify();
         });
@@ -480,7 +486,7 @@ impl ItemTablePanel {
                         });
                         this.status = Some(
                             if changed {
-                                format!("已根据 {identifier} 更新缺失字段")
+                                format!("已根据 {identifier} 更新缺失字段（详情面板高亮变化项）")
                             } else {
                                 "字段已是最新，无需更新".to_string()
                             }
@@ -495,6 +501,25 @@ impl ItemTablePanel {
             });
         })
         .detach();
+    }
+
+    /// 按 DOI / arXiv 获取 PDF 并归档到条目附件
+    fn fetch_pdf_for(&mut self, row_id: Option<String>, cx: &mut Context<Self>) {
+        let ids = self.action_ids(row_id, cx);
+        if ids.len() != 1 {
+            self.status = Some("获取 PDF 一次只能处理一条文献".into());
+            cx.notify();
+            return;
+        }
+        let item_id = ids[0].clone();
+        match self
+            .library
+            .update(cx, |state, cx| state.fetch_pdf(&item_id, cx))
+        {
+            Ok(()) => self.status = Some("正在获取 PDF…".into()),
+            Err(message) => self.status = Some(message.into()),
+        }
+        cx.notify();
     }
 
     /// 转存勾选/当前条目的链接附件
@@ -609,10 +634,10 @@ impl Render for ItemTablePanel {
         let settings_library = self.library.clone();
         let default_format = self.library.read(cx).default_citation_style();
         let panel = cx.entity().downgrade();
-        let status = self
-            .status
-            .clone()
-            .unwrap_or_else(|| "支持导入 RIS / BibTeX、Zotero 数据库，或从剪贴板抓取 DOI / arXiv".into());
+        let status = self.status.clone().unwrap_or_else(|| {
+            "支持导入 RIS / BibTeX、Zotero 数据库，从剪贴板抓取 DOI / arXiv，或把 PDF 拖到条目行作为附件"
+                .into()
+        });
 
         let import_panel = panel.clone();
         let zotero_panel = panel.clone();
@@ -832,6 +857,13 @@ fn build_item_action_menu(
             });
         }),
     );
+    let pdf_panel = panel.clone();
+    let pdf_row = row_id.clone();
+    menu = menu.item(
+        PopupMenuItem::new("获取 PDF").on_click(move |_, _, cx| {
+            let _ = pdf_panel.update(cx, |this, cx| this.fetch_pdf_for(pdf_row.clone(), cx));
+        }),
+    );
 
     menu = menu.separator();
     let localize_panel = panel.clone();
@@ -899,7 +931,7 @@ impl TableDelegate for ItemTableDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let (ids, label, checked) = {
+        let (ids, item_id, label, checked) = {
             let Some(item) = self.item_at(row_ix, cx) else {
                 return div().id(("item-row", row_ix));
             };
@@ -911,14 +943,52 @@ impl TableDelegate for ItemTableDelegate {
                 .any(|id| id == &item.id);
             (
                 vec![item.id.clone()],
+                item.id.clone(),
                 SharedString::from(item.title.clone()),
                 checked,
             )
         };
 
+        // 从资源管理器拖入 PDF：复制到该条目的 storage/<item_id>/ 并挂为附件
+        let library = self.library.clone();
+        let panel = self.panel.clone();
+        let drop_item_id = item_id.clone();
         div()
             .id(("item-row", row_ix))
             .when(checked, |this| this.bg(rgb(0xeef4ff)))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(0xeef4ff)))
+            .on_drop::<ExternalPaths>(move |paths, _, cx| {
+                let mut attached = 0usize;
+                let mut skipped = 0usize;
+                for path in paths.paths() {
+                    if !path.is_file() {
+                        continue;
+                    }
+                    if !is_pdf_path(path) {
+                        skipped += 1;
+                        continue;
+                    }
+                    if library.update(cx, |state, cx| {
+                        state.attach_file(&drop_item_id, path, cx)
+                    }) {
+                        attached += 1;
+                    }
+                }
+                let status = match (attached, skipped) {
+                    (0, 0) => None,
+                    (0, _) => Some("仅支持拖入 PDF 文件".to_string()),
+                    (count, 0) => Some(format!("已添加 {count} 个 PDF 附件")),
+                    (count, skipped) => Some(format!(
+                        "已添加 {count} 个 PDF 附件，忽略 {skipped} 个非 PDF 文件"
+                    )),
+                };
+                if let Some(status) = status {
+                    let _ = panel.update(cx, |this, cx| {
+                        this.status = Some(status.into());
+                        cx.notify();
+                    });
+                }
+            })
             .on_drag(
                 DraggedItemIds(ids),
                 move |_, _, _, cx| cx.new(|_| DragPreview { label: label.clone() }),
@@ -1064,6 +1134,12 @@ fn first_author(item: &Item) -> SharedString {
         .map(|author| format!("{} {}", author.first, author.last))
         .unwrap_or_default()
         .into()
+}
+
+fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
 /// 拖拽时跟随鼠标的浮层

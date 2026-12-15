@@ -41,7 +41,16 @@ pub enum LibraryEvent {
     /// 多选复选框集合发生变化
     CheckedChanged,
     /// 单条条目的元数据被外部刷新（如按 DOI 更新）
-    ItemRefreshed,
+    ItemRefreshed {
+        item_id: String,
+        /// 实际发生变化的表单字段键，供详情面板高亮
+        fields: Vec<String>,
+    },
+    /// 按 DOI 抓取 PDF 结束（error 为空表示已成功挂载附件）
+    PdfFetched {
+        item_id: String,
+        error: Option<String>,
+    },
     /// 设置项（如默认引文格式）发生变化
     SettingsChanged,
 }
@@ -266,9 +275,11 @@ impl LibraryState {
             return false;
         };
         let tags_before = tags::effective_tags(&item);
+        let before = item.clone();
         if !importer::merge_candidate_into_item(&mut item, candidate) {
             return false;
         }
+        let fields = refreshed_field_keys(&before, &item);
         let tags_changed = tags_before != tags::effective_tags(&item);
         if self.store.upsert_item(item).is_err() {
             return false;
@@ -276,11 +287,80 @@ impl LibraryState {
         self.store.flush_tag_index();
         self.reindex_item(item_id);
         self.recompute();
-        self.changed(LibraryEvent::ItemRefreshed, cx);
+        self.changed(
+            LibraryEvent::ItemRefreshed {
+                item_id: item_id.to_string(),
+                fields,
+            },
+            cx,
+        );
         if tags_changed {
             self.changed(LibraryEvent::TagsChanged, cx);
         }
         true
+    }
+
+    /// 按条目的 DOI / arXiv 编号在后台解析并下载 PDF，完成后自动归档为附件
+    pub fn fetch_pdf(
+        &mut self,
+        item_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let Some(item) = self.store.items.get(item_id) else {
+            return Err("条目不存在");
+        };
+        // DOI 与 arXiv 同时存在时依次尝试，任一来源拿到 PDF 即停止
+        let identifiers: Vec<String> = ["doi", "arxiv"]
+            .iter()
+            .filter_map(|key| item.identifiers.get(*key).cloned())
+            .filter(|value| !value.trim().is_empty())
+            .collect();
+        if identifiers.is_empty() {
+            return Err("该条目没有 DOI / arXiv 编号");
+        }
+        let stem = pdf_file_stem(item);
+        let item_id = item_id.to_string();
+        let download_dir = self.store.paths.cache.join("downloads");
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut last_error = None;
+                    for identifier in identifiers {
+                        match importer::remote::download_pdf(
+                            &identifier,
+                            &download_dir,
+                            &stem,
+                        ) {
+                            Ok(path) => return Ok(path),
+                            Err(err) => last_error = Some(err),
+                        }
+                    }
+                    Err(last_error
+                        .unwrap_or_else(|| anyhow::anyhow!("没有可用的 DOI / arXiv 编号")))
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                let error = match result {
+                    Ok(path) => {
+                        let attached = state.attach_file(&item_id, &path, cx);
+                        // attach_file 已复制到 storage，清理临时下载文件
+                        let _ = std::fs::remove_file(&path);
+                        (!attached).then(|| "PDF 已下载但归档失败".to_string())
+                    }
+                    Err(err) => Some(format!("{err:#}")),
+                };
+                state.changed(
+                    LibraryEvent::PdfFetched {
+                        item_id: item_id.clone(),
+                        error,
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+        Ok(())
     }
 
     /// 导入 Zotero 分类树，并把分类成员关系映射到本地条目
@@ -408,7 +488,7 @@ impl LibraryState {
     }
 
     /// 把拖入的文件复制到 storage/<item_id>/ 并绑定到条目
-    pub fn attach_file(&mut self, item_id: &str, source: &Path, cx: &mut Context<Self>) {
+    pub fn attach_file(&mut self, item_id: &str, source: &Path, cx: &mut Context<Self>) -> bool {
         let (role, mime) = if is_pdf(source) {
             ("primary_pdf", "application/pdf")
         } else {
@@ -422,8 +502,12 @@ impl LibraryState {
                 if self.store.config.auto_extract_pdf_text {
                     self.spawn_pdf_extraction(item_id, &attachment.id, cx);
                 }
+                true
             }
-            Err(err) => eprintln!("归档附件失败: {err}"),
+            Err(err) => {
+                eprintln!("归档附件失败: {err}");
+                false
+            }
         }
     }
 
@@ -717,6 +801,69 @@ fn is_pdf(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// 对比刷新前后的条目，返回详情表单中实际发生变化的字段键（用于高亮提示）
+fn refreshed_field_keys(before: &Item, after: &Item) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut push = |changed: bool, key: &str| {
+        if changed {
+            keys.push(key.to_string());
+        }
+    };
+    push(before.title != after.title, "title");
+    push(before.authors != after.authors, "authors");
+    push(before.year != after.year, "year");
+    push(before.venue != after.venue, "venue");
+    let (left, right) = (&before.publication, &after.publication);
+    push(left.volume != right.volume, "volume");
+    push(left.issue != right.issue, "issue");
+    push(left.pages != right.pages, "pages");
+    push(left.publisher != right.publisher, "publisher");
+    push(left.place != right.place, "place");
+    push(left.edition != right.edition, "edition");
+    push(left.language != right.language, "language");
+    push(left.issn != right.issn, "issn");
+    push(left.isbn != right.isbn, "isbn");
+    push(
+        left.journal_abbreviation != right.journal_abbreviation,
+        "journal_abbreviation",
+    );
+    push(left.short_title != right.short_title, "short_title");
+    push(left.series != right.series, "series");
+    push(left.series_number != right.series_number, "series_number");
+    push(before.keywords != after.keywords, "keywords");
+    push(
+        before.identifiers.get("doi") != after.identifiers.get("doi"),
+        "doi",
+    );
+    push(before.abstract_text != after.abstract_text, "abstract");
+    keys
+}
+
+/// 「第一作者 - 年份 - 标题」作为下载文件名，非法字符由核心库统一清洗
+fn pdf_file_stem(item: &Item) -> String {
+    let mut parts = Vec::new();
+    if let Some(author) = item
+        .authors
+        .first()
+        .map(|author| author.last.trim())
+        .filter(|last| !last.is_empty())
+    {
+        parts.push(author.to_string());
+    }
+    if let Some(year) = item.year {
+        parts.push(year.to_string());
+    }
+    let title = item.title.trim();
+    if !title.is_empty() {
+        parts.push(title.to_string());
+    }
+    if parts.is_empty() {
+        item.id.clone()
+    } else {
+        parts.join(" - ")
+    }
 }
 
 pub fn matches_query(item: &Item, query: &str) -> bool {

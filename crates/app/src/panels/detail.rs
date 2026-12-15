@@ -10,7 +10,7 @@ use gpui_kit::gpui::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use ratex_gpui::render::{Rendered, render_latex};
 use scholarfs_core::models::{Author, Item};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ use crate::state::{LibraryEvent, LibraryState, item_type_label, read_status_labe
 
 /// 输入停顿多久后自动落盘
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// 按 DOI 刷新后字段高亮的持续时间
+const HIGHLIGHT_DURATION: Duration = Duration::from_secs(6);
 const FORMULA_FONT_SIZE: f32 = 16.0;
 
 /// 右栏顶部的三个视图
@@ -162,6 +164,9 @@ pub struct DetailPanel {
     formula_dpr: f32,
     /// 默认隐藏空字段；打开后显示全部元数据输入框
     show_all_fields: bool,
+    /// 按 DOI 刷新后需要高亮的字段键
+    highlighted_fields: HashSet<String>,
+    highlight_task: Option<Task<()>>,
     /// 底栏提示（按 DOI 更新进度、附件删除结果等）
     status: Option<SharedString>,
     _library_sub: Subscription,
@@ -177,16 +182,28 @@ impl DetailPanel {
             &library,
             window,
             |this, _, event: &LibraryEvent, window, cx| {
-                if matches!(
-                    event,
-                    LibraryEvent::ItemsChanged | LibraryEvent::SelectionChanged
-                ) {
-                    this.ensure_form(window, cx);
-                }
-                if matches!(event, LibraryEvent::ItemRefreshed) {
-                    this.ensure_form(window, cx);
-                    this.form_sync_pending = true;
-                    this.json_sync_pending = true;
+                match event {
+                    LibraryEvent::ItemsChanged | LibraryEvent::SelectionChanged => {
+                        this.ensure_form(window, cx);
+                    }
+                    LibraryEvent::ItemRefreshed { item_id, fields } => {
+                        this.ensure_form(window, cx);
+                        this.form_sync_pending = true;
+                        this.json_sync_pending = true;
+                        // 只有刷新的是当前展示的条目时才高亮，避免串到其他条目
+                        if this.library.read(cx).selected_item_id.as_deref()
+                            == Some(item_id.as_str())
+                        {
+                            this.highlight_fields(fields, cx);
+                        }
+                    }
+                    LibraryEvent::PdfFetched { error, .. } => {
+                        this.status = Some(match error {
+                            Some(err) => format!("获取 PDF 失败：{err}").into(),
+                            None => "PDF 已下载并归档为附件".into(),
+                        });
+                    }
+                    _ => {}
                 }
                 cx.notify();
             },
@@ -206,6 +223,8 @@ impl DetailPanel {
             formula_cache: HashMap::new(),
             formula_dpr: 1.0,
             show_all_fields: false,
+            highlighted_fields: HashSet::new(),
+            highlight_task: None,
             status: None,
             _library_sub: library_events,
         }
@@ -221,6 +240,8 @@ impl DetailPanel {
             self.save_task = None;
             self.json_error = None;
             self.json_dirty = false;
+            self.highlighted_fields.clear();
+            self.highlight_task = None;
             return;
         };
 
@@ -396,6 +417,8 @@ impl DetailPanel {
         self.json_dirty = false;
         self.json_sync_pending = false;
         self.form_sync_pending = false;
+        self.highlighted_fields.clear();
+        self.highlight_task = None;
         self.form = Some(MetadataForm {
             item_id,
             title,
@@ -452,6 +475,20 @@ impl DetailPanel {
         self.library
             .update(cx, |state, cx| state.update_item(item, cx));
         self.json_sync_pending = true;
+        cx.notify();
+    }
+
+    /// 高亮按 DOI 刷新后变化的字段，几秒后自动恢复
+    fn highlight_fields(&mut self, fields: &[String], cx: &mut Context<Self>) {
+        self.highlighted_fields = fields.iter().cloned().collect();
+        self.highlight_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIGHLIGHT_DURATION).await;
+            let _ = this.update(cx, |this, cx| {
+                this.highlighted_fields.clear();
+                this.highlight_task = None;
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -521,8 +558,12 @@ impl DetailPanel {
 
     fn render_metadata(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let show_all = self.show_all_fields;
+        let highlighted = self.highlighted_fields.clone();
         let Some(form) = self.form.as_ref() else {
             return div().into_any_element();
+        };
+        let input_field = |label: &'static str, input: &Entity<InputState>, key: &str| {
+            field(label, input, highlighted.contains(key))
         };
         let publication = &item.publication;
         let volume_row = show_all
@@ -577,29 +618,29 @@ impl DetailPanel {
             .flex_col()
             .gap_2()
             .child(div().flex().justify_end().child(toggle))
-            .child(field("标题", &form.title))
-            .child(field("作者", &form.authors))
+            .child(input_field("标题", &form.title, "title"))
+            .child(input_field("作者", &form.authors, "authors"))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().flex_1().child(field("年份", &form.year)))
-                    .child(div().flex_1().child(field("DOI", &form.doi))),
+                    .child(div().flex_1().child(input_field("年份", &form.year, "year")))
+                    .child(div().flex_1().child(input_field("DOI", &form.doi, "doi"))),
             )
-            .child(field("期刊 / 会议", &form.venue))
+            .child(input_field("期刊 / 会议", &form.venue, "venue"))
             .when(volume_row, |this| {
                 this.child(
                     div()
                         .flex()
                         .gap_2()
                         .when(show_all || !publication.volume.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("卷", &form.volume)))
+                            row.child(div().flex_1().child(input_field("卷", &form.volume, "volume")))
                         })
                         .when(show_all || !publication.issue.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("期", &form.issue)))
+                            row.child(div().flex_1().child(input_field("期", &form.issue, "issue")))
                         })
                         .when(show_all || !publication.pages.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("页码", &form.pages)))
+                            row.child(div().flex_1().child(input_field("页码", &form.pages, "pages")))
                         }),
                 )
             })
@@ -610,10 +651,16 @@ impl DetailPanel {
                         .gap_2()
                         .when(
                             show_all || !publication.publisher.trim().is_empty(),
-                            |row| row.child(div().flex_1().child(field("出版社", &form.publisher))),
+                            |row| {
+                                row.child(div().flex_1().child(input_field(
+                                    "出版社",
+                                    &form.publisher,
+                                    "publisher",
+                                )))
+                            },
                         )
                         .when(show_all || !publication.place.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("出版地", &form.place)))
+                            row.child(div().flex_1().child(input_field("出版地", &form.place, "place")))
                         }),
                 )
             })
@@ -623,10 +670,14 @@ impl DetailPanel {
                         .flex()
                         .gap_2()
                         .when(show_all || !publication.edition.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("版次", &form.edition)))
+                            row.child(div().flex_1().child(input_field("版次", &form.edition, "edition")))
                         })
                         .when(show_all || !publication.language.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("语言", &form.language)))
+                            row.child(div().flex_1().child(input_field(
+                                "语言",
+                                &form.language,
+                                "language",
+                            )))
                         }),
                 )
             })
@@ -636,10 +687,10 @@ impl DetailPanel {
                         .flex()
                         .gap_2()
                         .when(show_all || !publication.issn.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("ISSN", &form.issn)))
+                            row.child(div().flex_1().child(input_field("ISSN", &form.issn, "issn")))
                         })
                         .when(show_all || !publication.isbn.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("ISBN", &form.isbn)))
+                            row.child(div().flex_1().child(input_field("ISBN", &form.isbn, "isbn")))
                         }),
                 )
             })
@@ -651,19 +702,21 @@ impl DetailPanel {
                         .when(
                             show_all || !publication.journal_abbreviation.trim().is_empty(),
                             |row| {
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .child(field("期刊缩写", &form.journal_abbreviation)),
-                                )
+                                row.child(div().flex_1().child(input_field(
+                                    "期刊缩写",
+                                    &form.journal_abbreviation,
+                                    "journal_abbreviation",
+                                )))
                             },
                         )
                         .when(
                             show_all || !publication.short_title.trim().is_empty(),
                             |row| {
-                                row.child(
-                                    div().flex_1().child(field("短标题", &form.short_title)),
-                                )
+                                row.child(div().flex_1().child(input_field(
+                                    "短标题",
+                                    &form.short_title,
+                                    "short_title",
+                                )))
                             },
                         ),
                 )
@@ -674,22 +727,30 @@ impl DetailPanel {
                         .flex()
                         .gap_2()
                         .when(show_all || !publication.series.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("丛书", &form.series)))
+                            row.child(div().flex_1().child(input_field("丛书", &form.series, "series")))
                         })
                         .when(show_all || !publication.series_number.trim().is_empty(), |row| {
-                            row.child(div().flex_1().child(field("丛书编号", &form.series_number)))
+                            row.child(div().flex_1().child(input_field(
+                                "丛书编号",
+                                &form.series_number,
+                                "series_number",
+                            )))
                         }),
                 )
             })
             .when(show_all || !item.keywords.is_empty(), |this| {
-                this.child(field("关键词", &form.keywords))
+                this.child(input_field("关键词", &form.keywords, "keywords"))
             })
             .when(
                 show_all || !item.tags.is_empty() || !item.keywords.is_empty(),
-                |this| this.child(field("标签", &form.tags)),
+                |this| this.child(input_field("标签", &form.tags, "tags")),
             )
             .when(show_all || !item.abstract_text.trim().is_empty(), |this| {
-                this.child(textarea_field("摘要", &form.abstract_text))
+                this.child(textarea_field(
+                    "摘要",
+                    &form.abstract_text,
+                    highlighted.contains("abstract"),
+                ))
             });
 
         // 附件拖入区：文件复制到 storage/<item_id>/ 后绑定到条目
@@ -951,7 +1012,7 @@ impl DetailPanel {
                         });
                         this.status = Some(
                             if changed {
-                                format!("已根据 {identifier} 更新缺失字段")
+                                format!("已根据 {identifier} 更新缺失字段（变化项已高亮）")
                             } else {
                                 "字段已是最新，无需更新".to_string()
                             }
@@ -966,6 +1027,18 @@ impl DetailPanel {
             });
         })
         .detach();
+    }
+
+    /// 按 DOI / arXiv 获取 PDF，下载完成后自动归档为附件
+    fn fetch_pdf(&mut self, item_id: String, cx: &mut Context<Self>) {
+        let result = self
+            .library
+            .update(cx, |state, cx| state.fetch_pdf(&item_id, cx));
+        self.status = Some(match result {
+            Ok(()) => "正在获取 PDF…".into(),
+            Err(message) => message.into(),
+        });
+        cx.notify();
     }
 
     /// 删除附件前确认：托管附件会连同 storage 中的文件一起删除
@@ -1027,6 +1100,7 @@ impl DetailPanel {
         let pdf_item = item.id.clone();
         let storage_item = item.id.clone();
         let refresh_item = item.id.clone();
+        let fetch_item = item.id.clone();
 
         div()
             .flex()
@@ -1063,6 +1137,14 @@ impl DetailPanel {
                                 let _ = std::fs::create_dir_all(&dir);
                                 open_path(&dir);
                             }),
+                    )
+                    .child(
+                        Button::new("fetch-pdf")
+                            .small()
+                            .label("获取 PDF")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fetch_pdf(fetch_item.clone(), cx);
+                            })),
                     )
                     .child(
                         Button::new("refresh-doi")
@@ -1145,22 +1227,50 @@ impl Render for DetailPanel {
     }
 }
 
-fn field(label: &'static str, input: &Entity<InputState>) -> AnyElement {
+fn field(label: &'static str, input: &Entity<InputState>, highlighted: bool) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_xs().text_color(rgb(0x8a8a90)).child(label))
+        .child(
+            div()
+                .text_xs()
+                .text_color(if highlighted {
+                    rgb(0x9a6b00)
+                } else {
+                    rgb(0x8a8a90)
+                })
+                .when(highlighted, |this| {
+                    this.px_1().rounded_sm().bg(rgb(0xfff1b8))
+                })
+                .child(label),
+        )
         .child(Input::new(input).small().w_full())
         .into_any_element()
 }
 
-fn textarea_field(label: &'static str, input: &Entity<TextareaState>) -> AnyElement {
+fn textarea_field(
+    label: &'static str,
+    input: &Entity<TextareaState>,
+    highlighted: bool,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_xs().text_color(rgb(0x8a8a90)).child(label))
+        .child(
+            div()
+                .text_xs()
+                .text_color(if highlighted {
+                    rgb(0x9a6b00)
+                } else {
+                    rgb(0x8a8a90)
+                })
+                .when(highlighted, |this| {
+                    this.px_1().rounded_sm().bg(rgb(0xfff1b8))
+                })
+                .child(label),
+        )
         .child(Textarea::new(input).h(px(120.0)).w_full())
         .into_any_element()
 }

@@ -4,11 +4,15 @@ use super::{
 };
 use crate::models::{ItemType, Publication};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const USER_AGENT: &str = concat!("ScholarFS/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// PDF 体积可能较大，下载超时单独放宽
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 根据用户输入的 DOI / arXiv 编号或链接抓取元数据
 pub fn fetch_identifier(input: &str) -> anyhow::Result<ImportCandidate> {
@@ -49,6 +53,166 @@ pub fn fetch_arxiv(arxiv_id: &str) -> anyhow::Result<ImportCandidate> {
         "arXiv 返回的编号与请求 {arxiv_id} 不一致"
     );
     Ok(candidate)
+}
+
+/// 按 DOI / arXiv 编号依次尝试，把 PDF 下载到 dest_dir
+pub fn download_pdf(
+    identifier: &str,
+    dest_dir: &Path,
+    file_stem: &str,
+) -> anyhow::Result<PathBuf> {
+    let urls = resolve_pdf_urls(identifier)?;
+    fs::create_dir_all(dest_dir)?;
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(DOWNLOAD_TIMEOUT)
+        .build()?;
+    let mut failures = Vec::new();
+    for url in urls {
+        match client.get(&url).send() {
+            Ok(response) => {
+                let status = response.status();
+                if !status.is_success() {
+                    failures.push(format!("{url} 返回 HTTP {status}"));
+                    continue;
+                }
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                let bytes = match response.bytes() {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        failures.push(format!("{url} 读取响应失败：{err}"));
+                        continue;
+                    }
+                };
+                if !looks_like_pdf(&content_type, &bytes) {
+                    failures.push(format!("{url} 返回的不是 PDF（{content_type}）"));
+                    continue;
+                }
+                let path = dest_dir.join(format!("{}.pdf", sanitize_file_stem(file_stem)));
+                fs::write(&path, &bytes)?;
+                return Ok(path);
+            }
+            Err(err) => failures.push(format!("{url} 下载失败：{err}")),
+        }
+    }
+    anyhow::bail!("未能下载 PDF：{}", failures.join("；"))
+}
+
+/// 解析可能的 PDF 地址：arXiv 官方地址 → OpenAlex → Semantic Scholar，按顺序尝试
+fn resolve_pdf_urls(identifier: &str) -> anyhow::Result<Vec<String>> {
+    let trimmed = identifier.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("请输入 DOI 或 arXiv 编号");
+    }
+    let mut urls = Vec::new();
+    if let Some(doi) = extract_doi(trimmed) {
+        // arXiv 的 DOI（10.48550/arXiv.xxxx）直接走官方 PDF
+        if let Some(arxiv) = doi.strip_prefix("10.48550/arxiv.") {
+            urls.push(format!("https://arxiv.org/pdf/{arxiv}"));
+        }
+        urls.extend(openalex_pdf_urls(&doi));
+        urls.extend(semantic_scholar_pdf_urls(&doi));
+    } else if let Some(arxiv) = extract_arxiv_id(trimmed) {
+        urls.push(format!("https://arxiv.org/pdf/{arxiv}"));
+    } else {
+        anyhow::bail!("无法识别的 DOI / arXiv 标识: {trimmed}");
+    }
+    let mut seen = HashSet::new();
+    let urls: Vec<String> = urls
+        .into_iter()
+        .filter(|url| url.starts_with("http"))
+        .filter(|url| seen.insert(url.clone()))
+        .collect();
+    if urls.is_empty() {
+        anyhow::bail!("未找到 {trimmed} 可下载的 PDF 地址");
+    }
+    Ok(urls)
+}
+
+fn openalex_pdf_urls(doi: &str) -> Vec<String> {
+    let Ok(url) = reqwest::Url::parse(&format!(
+        "https://api.openalex.org/works/https://doi.org/{doi}"
+    )) else {
+        return Vec::new();
+    };
+    let Some(body) = fetch_optional(url) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&body) else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    if let Some(url) = root
+        .pointer("/best_oa_location/pdf_url")
+        .and_then(Value::as_str)
+    {
+        urls.push(url.to_string());
+    }
+    if let Some(locations) = root.get("locations").and_then(Value::as_array) {
+        for location in locations {
+            if let Some(url) = location.get("pdf_url").and_then(Value::as_str) {
+                urls.push(url.to_string());
+            }
+        }
+    }
+    urls
+}
+
+fn semantic_scholar_pdf_urls(doi: &str) -> Vec<String> {
+    let Ok(url) = reqwest::Url::parse(&format!(
+        "https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}?fields=openAccessPdf"
+    )) else {
+        return Vec::new();
+    };
+    let Some(body) = fetch_optional(url) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&body) else {
+        return Vec::new();
+    };
+    root.pointer("/openAccessPdf/url")
+        .and_then(Value::as_str)
+        .map(|url| vec![url.to_string()])
+        .unwrap_or_default()
+}
+
+/// 可选来源失败时静默跳过，不重试也不影响主流程
+fn fetch_optional(url: reqwest::Url) -> Option<String> {
+    let client = http_client().ok()?;
+    let response = client.get(url).send().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.text().ok()
+}
+
+fn looks_like_pdf(content_type: &str, bytes: &[u8]) -> bool {
+    bytes.starts_with(b"%PDF") || content_type.to_ascii_lowercase().contains("application/pdf")
+}
+
+fn sanitize_file_stem(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim().to_string();
+    if trimmed.is_empty() {
+        "paper".to_string()
+    } else {
+        trimmed
+    }
 }
 
 fn fetch_metadata(url: reqwest::Url) -> anyhow::Result<String> {
@@ -421,5 +585,22 @@ mod tests {
             strip_markup("<p>Hello &amp; <b>world</b></p>"),
             "Hello & world"
         );
+    }
+
+    #[test]
+    fn sanitizes_pdf_file_stem() {
+        assert_eq!(
+            sanitize_file_stem("Vaswani - 2017 - Attention: Is/All?"),
+            "Vaswani - 2017 - Attention_ Is_All_"
+        );
+        assert_eq!(sanitize_file_stem("   "), "paper");
+        assert_eq!(sanitize_file_stem("深度学习 综述"), "深度学习 综述");
+    }
+
+    #[test]
+    fn detects_pdf_payload() {
+        assert!(looks_like_pdf("application/octet-stream", b"%PDF-1.7"));
+        assert!(looks_like_pdf("application/pdf; charset=binary", b""));
+        assert!(!looks_like_pdf("text/html; charset=utf-8", b"<html>"));
     }
 }
