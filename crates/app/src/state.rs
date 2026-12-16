@@ -247,6 +247,20 @@ impl LibraryState {
         Ok(())
     }
 
+    /// 点击中间栏列标题切换排序：同一列翻转升降序，切换到新列时默认升序
+    pub fn toggle_sort_column(&mut self, column: &str, cx: &mut Context<Self>) {
+        let mut config = self.store.config.clone();
+        if config.view.sort_column == column {
+            config.view.sort_ascending = !config.view.sort_ascending;
+        } else {
+            config.view.sort_column = column.to_string();
+            config.view.sort_ascending = true;
+        }
+        if let Err(err) = self.save_config(config, cx) {
+            eprintln!("保存排序设置失败: {err}");
+        }
+    }
+
     /// 把 other_ids 合并进 primary_id，返回实际合并数量
     pub fn merge_selected_items(        &mut self,
         primary_id: &str,

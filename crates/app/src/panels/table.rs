@@ -1169,6 +1169,53 @@ impl TableDelegate for ItemTableDelegate {
         }
     }
 
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let visible_columns = self.visible_columns(cx);
+        let (key, label) = visible_columns
+            .get(col_ix)
+            .copied()
+            .unwrap_or(("title", "标题"));
+        let (active, ascending) = {
+            let state = self.library.read(cx);
+            let view = &state.store.config.view;
+            (view.sort_column == key, view.sort_ascending)
+        };
+        let library = self.library.clone();
+        let sort_key = key.to_string();
+        let is_right = key == "year";
+        let is_center = key == "attachments";
+
+        div()
+            .id(("col-sort", col_ix))
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .hover(|style| style.text_color(rgb(0x2f6feb)))
+            .when(is_right, |this| this.justify_end())
+            .when(is_center, |this| this.justify_center())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                library.update(cx, |state, cx| state.toggle_sort_column(&sort_key, cx));
+            })
+            .child(div().when(active, |this| this.text_color(rgb(0x2f6feb))).child(label))
+            .when(active, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x2f6feb))
+                        .child(if ascending { "▲" } else { "▼" }),
+                )
+            })
+    }
+
     fn render_tr(
         &mut self,
         row_ix: usize,
