@@ -8,7 +8,7 @@
 
 - 仓库：<https://gitee.com/xingcailiu/scholarfs>
 - 许可证：木兰宽松许可证，第2版（Mulan PSL v2）
-- 当前版本：0.3.0（Windows）
+- 当前版本：0.4.0（Windows）
 
 ## 功能概览
 
@@ -38,7 +38,7 @@
 
 ### 使用安装包
 
-运行 `ScholarFS-<版本>-windows-<架构>-setup.exe`（例如 `ScholarFS-0.3.0-windows-x64-setup.exe`）：
+运行 `ScholarFS-<版本>-windows-<架构>-setup.exe`（例如 `ScholarFS-0.4.0-windows-x64-setup.exe`）：
 
 - 按当前用户安装，无需管理员权限，默认目录为 `%LOCALAPPDATA%\Programs\ScholarFS`。
 - 自动为 Chrome 和 Edge 注册浏览器 Native Messaging 主机，卸载时自动清理。
