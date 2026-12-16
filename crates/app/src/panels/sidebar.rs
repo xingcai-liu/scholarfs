@@ -117,20 +117,51 @@ impl SidebarPanel {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.update_state = match result {
-                    Ok(Some(info)) => UpdateState::Available {
-                        version: info.version,
-                        url: info.url,
-                    },
-                    Ok(None) => UpdateState::UpToDate,
-                    Err(err) => UpdateState::Failed {
-                        message: err.to_string(),
-                    },
-                };
-                cx.notify();
+                this.apply_update_result(result, cx);
             });
         })
         .detach();
+    }
+
+    /// 用户主动点击「检查更新」：检查完成后弹窗展示已是最新或有新版本
+    fn check_updates_manually(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async {
+                    scholarfs_core::update::check_latest_release(env!("CARGO_PKG_VERSION"))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.apply_update_result(result, cx);
+                let state = this.update_state.clone();
+                open_update_result_dialog(window, cx, &state);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_update_result(
+        &mut self,
+        result: anyhow::Result<Option<scholarfs_core::update::ReleaseInfo>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_state = match result {
+            Ok(Some(info)) => UpdateState::Available {
+                version: info.version,
+                url: info.url,
+            },
+            Ok(None) => UpdateState::UpToDate,
+            Err(err) => UpdateState::Failed {
+                message: err.to_string(),
+            },
+        };
+        cx.notify();
     }
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
@@ -738,7 +769,7 @@ fn build_tree_context_menu(
         }))
 }
 
-/// 帮助菜单中的「检查更新」项：有新版本时加粗并显示版本号，点击打开发布页
+/// 帮助菜单中的「检查更新」项：有新版本时加粗并显示版本号，点击弹出检查结果对话框
 fn build_update_menu_item(
     state: UpdateState,
     panel: WeakEntity<SidebarPanel>,
@@ -746,31 +777,90 @@ fn build_update_menu_item(
     match state {
         UpdateState::Available { version, url } => {
             let label = format!("检查更新（发现新版本 v{version}）");
+            let state = UpdateState::Available { version, url };
             PopupMenuItem::element(move |_, _| {
                 div().font_weight(FontWeight::BOLD).child(label.clone())
             })
             .accessibility_label("发现新版本")
-            .on_click(move |_, _, cx| {
-                cx.open_url(&url);
+            .on_click(move |_, window, cx| {
+                open_update_result_dialog(window, cx, &state);
             })
         }
         UpdateState::Checking => PopupMenuItem::new("检查更新中…").disabled(true),
         UpdateState::UpToDate => {
-            PopupMenuItem::new("检查更新").on_click(move |_, _, cx| {
-                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            PopupMenuItem::new("检查更新").on_click(move |_, window, cx| {
+                let _ = panel.update(cx, |this, cx| {
+                    this.check_updates_manually(window, cx)
+                });
             })
         }
         UpdateState::Failed { message } => {
             let label = format!("检查更新（失败：{message}，点击重试）");
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = panel.update(cx, |this, cx| {
+                    this.check_updates_manually(window, cx)
+                });
             })
         }
         UpdateState::Idle => {
-            PopupMenuItem::new("检查更新").on_click(move |_, _, cx| {
-                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            PopupMenuItem::new("检查更新").on_click(move |_, window, cx| {
+                let _ = panel.update(cx, |this, cx| {
+                    this.check_updates_manually(window, cx)
+                });
             })
         }
+    }
+}
+
+/// 展示手动检查更新结果：已是最新、发现新版本或检查失败
+fn open_update_result_dialog(window: &mut Window, cx: &mut App, state: &UpdateState) {
+    let current = env!("CARGO_PKG_VERSION");
+    match state {
+        UpdateState::UpToDate => {
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .title("检查更新")
+                    .description(SharedString::from(format!(
+                        "当前已是最新版本 v{current}。"
+                    )))
+                    .centered()
+                    .close_button(true)
+                    .ok_text("确定")
+            });
+        }
+        UpdateState::Available { version, url } => {
+            let version = version.clone();
+            let url = url.clone();
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                let download_url = url.clone();
+                dialog
+                    .title("发现新版本")
+                    .description(SharedString::from(format!(
+                        "当前版本 v{current}，最新版本 v{version}。"
+                    )))
+                    .centered()
+                    .close_button(true)
+                    .show_cancel(true)
+                    .cancel_text("关闭")
+                    .ok_text("前往下载")
+                    .on_ok(move |_, _, cx| {
+                        cx.open_url(&download_url);
+                        true
+                    })
+            });
+        }
+        UpdateState::Failed { message } => {
+            let message = message.clone();
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                dialog
+                    .title("检查更新失败")
+                    .description(SharedString::from(message.clone()))
+                    .centered()
+                    .close_button(true)
+                    .ok_text("确定")
+            });
+        }
+        UpdateState::Idle | UpdateState::Checking => {}
     }
 }
 
