@@ -10,7 +10,8 @@
 3. 调用 package-windows.ps1 / package-browser.ps1 生成安装包、便携包和插件包
 4. 把发布产物复制到 release/ 目录存档
 5. 在 release/SHA256SUMS-<版本>.txt 中写入发布产物的 SHA256
-6. 工作区干净时创建 `v<版本>` 标签，可选推送到远端
+6. 在 release/change.log 中生成各发布版本的主要变动（按 Git 标签汇总）
+7. 工作区干净时创建 `v<版本>` 标签，可选推送到远端
 
 版本号以 Cargo.toml 的 workspace version 为准。传入 -Version 时脚本会自动更新
 Cargo.toml、Cargo.lock、manifest.json 和 README.md，并在打标签模式下自动提交
@@ -146,6 +147,77 @@ function Write-TextFile {
         [string]$Content
     )
     Set-Content -LiteralPath $Path -Value $Content -NoNewline -Encoding utf8
+}
+
+function Get-ChangeEntries {
+    param([string]$Range)
+
+    $subjects = & git log --no-merges --format=%s $Range
+    if ($LASTEXITCODE -ne 0) {
+        throw "读取提交记录失败：$Range"
+    }
+    return @(
+        $subjects |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and $_ -notmatch '^chore\(release\): 发布 v' }
+    )
+}
+
+function Write-ChangeLog {
+    param(
+        [string]$ReleaseDir,
+        [string]$CurrentVersion
+    )
+
+    $tags = @(& git tag --list 'v*' --sort=v:refname)
+    if ($LASTEXITCODE -ne 0) {
+        throw '读取 Git 标签失败'
+    }
+    $tags = @($tags | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+    $currentTag = "v$CurrentVersion"
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('# 更新日志')
+    $lines.Add('')
+
+    $previous = $null
+    foreach ($tag in $tags) {
+        $range = if ($previous) { "$previous..$tag" } else { $tag }
+        $date = Get-GitValue -GitArgs @('log', '-1', '--format=%as', $tag)
+        $entries = @(Get-ChangeEntries -Range $range)
+        $lines.Add("## $tag ($date)")
+        $lines.Add('')
+        if ($entries.Count -eq 0) {
+            $lines.Add('- 仅版本号更新')
+        }
+        else {
+            foreach ($entry in $entries) {
+                $lines.Add("- $entry")
+            }
+        }
+        $lines.Add('')
+        $previous = $tag
+    }
+
+    if ($tags -notcontains $currentTag) {
+        $range = if ($previous) { "$previous..HEAD" } else { 'HEAD' }
+        $date = Get-GitValue -GitArgs @('log', '-1', '--format=%as', 'HEAD')
+        $entries = @(Get-ChangeEntries -Range $range)
+        $lines.Add("## $currentTag 未发布 ($date)")
+        $lines.Add('')
+        if ($entries.Count -eq 0) {
+            $lines.Add('- 仅版本号更新')
+        }
+        else {
+            foreach ($entry in $entries) {
+                $lines.Add("- $entry")
+            }
+        }
+        $lines.Add('')
+    }
+
+    $content = ($lines -join "`n").TrimEnd() + "`n"
+    Write-TextFile -Path (Join-Path $ReleaseDir 'change.log') -Content $content
 }
 
 function Set-VersionFiles {
@@ -423,6 +495,9 @@ try {
         }
     }
 
+    Write-Host '正在生成 change.log…' -ForegroundColor Cyan
+    Write-ChangeLog -ReleaseDir $releaseDir -CurrentVersion $version
+
     Write-Host ''
     Write-Host "发布产物（$tag）：" -ForegroundColor Green
     foreach ($artifact in $artifacts) {
@@ -430,6 +505,7 @@ try {
         Write-Host ("  {0}  ({1} MB)" -f $artifact.Name, $sizeMb)
     }
     Write-Host ("校验和：{0}" -f $checksumPath)
+    Write-Host ("更新日志：{0}" -f (Join-Path $releaseDir 'change.log'))
     Write-Host ("已存档到：{0}" -f $releaseDir)
     if ($NoTag) {
         Write-Host '已跳过 Git 标签（-NoTag）。'

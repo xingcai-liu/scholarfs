@@ -8,6 +8,10 @@
 整理到 `dist/ScholarFS-Connector-<版本>-windows-<架构>/`，并生成同名 zip 压缩包。
 插件版本取自 `browser/extension/manifest.json`。
 
+.PARAMETER Version
+覆盖打包使用的版本号（格式 X.Y.Z，可带前缀 v，或 `latest`），仅影响产物目录与压缩包版本，
+不修改 browser/extension/manifest.json。不指定时使用扩展清单中的版本。
+
 .PARAMETER Target
 可选的 Rust 目标三元组，例如 `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`。
 不指定时使用当前工具链的默认目标。
@@ -22,10 +26,14 @@
 pwsh ./scripts/package-browser.ps1
 
 .EXAMPLE
+pwsh ./scripts/package-browser.ps1 -Version 0.4.0
+
+.EXAMPLE
 pwsh ./scripts/package-browser.ps1 -SkipBuild -NoZip
 #>
 [CmdletBinding()]
 param(
+    [string]$Version,
     [string]$Target,
     [switch]$SkipBuild,
     [switch]$NoZip
@@ -44,7 +52,17 @@ try {
     if (-not $manifest.version) {
         throw "扩展清单缺少 version 字段：$manifestPath"
     }
-    $version = $manifest.version
+    if ($Version) {
+        $normalized = $Version.Trim() -replace '^[vV]', ''
+        if ($normalized -notmatch '^\d+\.\d+\.\d+$' -and $normalized -ne 'latest') {
+            throw "版本号格式应为 X.Y.Z，例如 0.4.0，实际为：$Version"
+        }
+        $version = $normalized
+        Write-Host "使用指定打包版本号：$version" -ForegroundColor Yellow
+    }
+    else {
+        $version = $manifest.version
+    }
 
     $hostManifestPath = Join-Path $workspaceRoot 'browser\native-host.json'
     $hostManifest = Get-Content -LiteralPath $hostManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json

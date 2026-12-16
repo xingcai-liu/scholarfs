@@ -8,6 +8,10 @@
 `dist/ScholarFS-<版本>-windows-<架构>/`，生成同名 zip 压缩包，
 并在检测到 Inno Setup 时额外生成 `ScholarFS-<版本>-windows-<架构>-setup.exe` 安装程序。
 
+.PARAMETER Version
+覆盖打包使用的版本号（格式 X.Y.Z，可带前缀 v，或 `latest`），仅影响产物目录、压缩包与安装程序版本，
+不修改 Cargo.toml 等版本文件。不指定时从 cargo metadata 读取。
+
 .PARAMETER Target
 可选的 Rust 目标三元组，例如 `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`。
 不指定时使用当前工具链的默认目标。
@@ -28,6 +32,9 @@
 pwsh ./scripts/package-windows.ps1
 
 .EXAMPLE
+pwsh ./scripts/package-windows.ps1 -Version 0.4.0
+
+.EXAMPLE
 pwsh ./scripts/package-windows.ps1 -Target aarch64-pc-windows-msvc
 
 .EXAMPLE
@@ -35,6 +42,7 @@ pwsh ./scripts/package-windows.ps1 -IsccPath "$env:LOCALAPPDATA\Programs\Inno Se
 #>
 [CmdletBinding()]
 param(
+    [string]$Version,
     [string]$Target,
     [switch]$SkipBuild,
     [switch]$NoZip,
@@ -77,17 +85,27 @@ function Find-Iscc {
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $workspaceRoot
 try {
-    # 版本号统一从 cargo metadata 读取，避免与 Cargo.toml 手写同步
-    $metadataJson = cargo metadata --no-deps --format-version 1
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo metadata 失败，退出码 $LASTEXITCODE"
+    if ($Version) {
+        $normalized = $Version.Trim() -replace '^[vV]', ''
+        if ($normalized -notmatch '^\d+\.\d+\.\d+$' -and $normalized -ne 'latest') {
+            throw "版本号格式应为 X.Y.Z，例如 0.4.0 或 latest，实际为：$Version"
+        }
+        $version = $normalized
+        Write-Host "使用指定打包版本号：$version" -ForegroundColor Yellow
     }
-    $metadata = $metadataJson | ConvertFrom-Json
-    $appPackage = $metadata.packages | Where-Object { $_.name -eq 'scholarfs-app' }
-    if (-not $appPackage) {
-        throw '未在 workspace 中找到 scholarfs-app 包'
+    else {
+        # 未指定时统一从 cargo metadata 读取，避免与 Cargo.toml 手写同步
+        $metadataJson = cargo metadata --no-deps --format-version 1
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo metadata 失败，退出码 $LASTEXITCODE"
+        }
+        $metadata = $metadataJson | ConvertFrom-Json
+        $appPackage = $metadata.packages | Where-Object { $_.name -eq 'scholarfs-app' }
+        if (-not $appPackage) {
+            throw '未在 workspace 中找到 scholarfs-app 包'
+        }
+        $version = $appPackage.version
     }
-    $version = $appPackage.version
 
     if (-not $SkipBuild) {
         $buildArgs = @('build', '--release', '-p', 'scholarfs-app', '-p', 'scholarfs-core')
