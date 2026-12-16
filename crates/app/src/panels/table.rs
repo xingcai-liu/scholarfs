@@ -14,7 +14,10 @@ use scholarfs_core::models::{Item, ReadStatus};
 use scholarfs_core::word;
 use std::path::{Path, PathBuf};
 
-use crate::state::{DraggedItemIds, LibraryEvent, LibraryState, item_type_label, read_status_label};
+use crate::state::{
+    DraggedItemIds, LibraryEvent, LibraryState, item_external_url, item_type_label,
+    read_status_label,
+};
 
 /// 中间栏可配置列的键与显示名，顺序即默认列顺序；设置面板与表格共用
 pub(crate) const TABLE_COLUMNS: [(&str, &str); 7] = [
@@ -286,6 +289,38 @@ impl ItemTablePanel {
     pub fn copy_default_citation(&mut self, cx: &mut Context<Self>) {
         let format = self.library.read(cx).default_citation_style();
         self.copy_citation_for(None, format, cx);
+    }
+
+    /// 从默认浏览器打开条目的 URL；没有有效 URL 时退回 DOI 链接
+    fn open_link_for(&mut self, row_id: Option<String>, cx: &mut Context<Self>) {
+        let target_id = row_id.or_else(|| {
+            let state = self.library.read(cx);
+            state
+                .selected_item_id
+                .clone()
+                .or_else(|| state.checked_item_ids.first().cloned())
+        });
+        let Some(target_id) = target_id else {
+            self.status = Some("请先选中一条文献".into());
+            cx.notify();
+            return;
+        };
+        let url = {
+            let state = self.library.read(cx);
+            state
+                .store
+                .items
+                .get(&target_id)
+                .and_then(item_external_url)
+        };
+        let Some(url) = url else {
+            self.status = Some("该条目没有可打开的 URL 或 DOI".into());
+            cx.notify();
+            return;
+        };
+        cx.open_url(&url);
+        self.status = Some(format!("已在默认浏览器打开：{url}").into());
+        cx.notify();
     }
 
     /// 把勾选/当前条目写入对应格式的文件；没有勾选也没有选中时导出全部可见条目
@@ -1021,6 +1056,16 @@ fn build_item_action_menu(
     row_id: Option<String>,
     default_format: CitationStyle,
 ) -> PopupMenu {
+    let open_panel = panel.clone();
+    let open_row = row_id.clone();
+    menu = menu.item(
+        PopupMenuItem::new("打开链接（URL / DOI）").on_click(move |_, _, cx| {
+            let _ = open_panel.update(cx, |this, cx| {
+                this.open_link_for(open_row.clone(), cx)
+            });
+        }),
+    );
+
     let copy_panel = panel.clone();
     let copy_row = row_id.clone();
     menu = menu.item(

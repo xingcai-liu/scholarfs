@@ -905,6 +905,57 @@ pub fn matches_query(item: &Item, query: &str) -> bool {
             .any(|author| contains(&author.first) || contains(&author.last))
 }
 
+/// 条目的外部页面地址：优先使用 url，缺失或格式不可用时退回 DOI 链接
+pub fn item_external_url(item: &Item) -> Option<String> {
+    if let Some(url) = item
+        .identifiers
+        .get("url")
+        .and_then(|value| normalize_web_url(value))
+    {
+        return Some(url);
+    }
+    let doi = item.identifiers.get("doi")?.trim();
+    if doi.is_empty() {
+        return None;
+    }
+    let lower = doi.to_ascii_lowercase();
+    let doi = ["https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"]
+        .iter()
+        .find_map(|prefix| {
+            lower
+                .starts_with(prefix)
+                .then(|| doi[prefix.len()..].trim())
+        })
+        .unwrap_or(doi);
+    if doi.is_empty() {
+        None
+    } else {
+        Some(format!("https://doi.org/{doi}"))
+    }
+}
+
+/// 规范化可打开的外部网页地址，拒绝空值、含空白的文本和非网页协议
+fn normalize_web_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty() || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(url.to_string());
+    }
+    if url.contains("://") {
+        return None;
+    }
+    if lower.starts_with("www.") {
+        return Some(format!("https://{url}"));
+    }
+    if url.contains('.') && !url.starts_with('\\') && !url.starts_with('/') {
+        return Some(format!("https://{url}"));
+    }
+    None
+}
+
 /// 判断条目修改是否需要重建过滤/排序列表。
 /// 只有影响排序（标题/年份）、当前标签筛选归属或搜索命中的字段变化时才需要；
 /// 摘要、笔记、附件、出版信息等字段的编辑不再触发全量重排。

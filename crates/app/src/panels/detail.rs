@@ -15,7 +15,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::open_path;
-use crate::state::{LibraryEvent, LibraryState, item_type_label, read_status_label};
+use crate::state::{
+    LibraryEvent, LibraryState, item_external_url, item_type_label, read_status_label,
+};
 
 /// 输入停顿多久后自动落盘
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -1101,6 +1103,7 @@ impl DetailPanel {
         let storage_item = item.id.clone();
         let refresh_item = item.id.clone();
         let fetch_item = item.id.clone();
+        let open_link_url = item_external_url(item);
 
         div()
             .flex()
@@ -1112,7 +1115,27 @@ impl DetailPanel {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
+                    .child(
+                        Button::new("open-link")
+                            .small()
+                            .label("打开链接")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match open_link_url.clone() {
+                                    Some(url) => {
+                                        cx.open_url(&url);
+                                        this.status =
+                                            Some(format!("已在默认浏览器打开：{url}").into());
+                                    }
+                                    None => {
+                                        this.status =
+                                            Some("该条目没有可打开的 URL 或 DOI".into());
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Button::new("open-pdf")
                             .small()
