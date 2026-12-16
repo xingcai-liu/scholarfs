@@ -520,15 +520,39 @@ pub(crate) fn normalize_doi(value: &str) -> String {
             break;
         }
     }
-    doi
+    // 百分号编码形式（如 %3C）与 Crossref 返回的原始字符统一，避免后续 URL 二次编码
+    decode_percent_encoded(&doi)
+}
+
+/// 解码字符串中的百分号转义；遇到非法 UTF-8 时保留原值
+fn decode_percent_encoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16);
+            let low = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| value.to_string())
 }
 
 /// 从 DOI / arXiv 链接 / "arXiv:2401.12345v2" 等文本中提取 DOI
 pub(crate) fn extract_doi(value: &str) -> Option<String> {
     let text = value.trim();
-    for token in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+    // 分号可以是 DOI 后缀的一部分（如 ...CO;2），不能作为分隔符
+    for token in text.split_whitespace() {
         let candidate = token
             .trim()
+            .trim_end_matches(',')
             .trim_start_matches("doi:")
             .trim_start_matches("https://doi.org/")
             .trim_start_matches("http://doi.org/")
@@ -792,5 +816,16 @@ mod tests {
             Some("hep-th/9901001")
         );
         assert_eq!(extract_doi("no identifier here"), None);
+        assert_eq!(
+            extract_doi("10.1175/1520-0493(1997)125<3279:YLSHMS>2.0.CO;2").as_deref(),
+            Some("10.1175/1520-0493(1997)125<3279:ylshms>2.0.co;2")
+        );
+        assert_eq!(
+            extract_doi(
+                "https://doi.org/10.1175/1520-0493(1997)125%3C3279:YLSHMS%3E2.0.CO;2"
+            )
+            .as_deref(),
+            Some("10.1175/1520-0493(1997)125<3279:ylshms>2.0.co;2")
+        );
     }
 }

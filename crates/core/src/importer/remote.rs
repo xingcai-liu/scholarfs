@@ -31,16 +31,22 @@ pub fn fetch_identifier(input: &str) -> anyhow::Result<ImportCandidate> {
 
 pub fn fetch_doi(doi: &str) -> anyhow::Result<ImportCandidate> {
     let doi = normalize_doi(doi);
-    let mut url = reqwest::Url::parse("https://api.crossref.org/works")?;
-    url.path_segments_mut()
-        .expect("Crossref URL")
-        .extend(doi.split('/'));
+    let url = crossref_works_url(&doi)?;
     let candidate = parse_crossref_response(&fetch_metadata(url)?)?;
     anyhow::ensure!(
         candidate.identifiers.get("doi") == Some(&doi),
         "Crossref 返回的 DOI 与请求 {doi} 不一致"
     );
     Ok(candidate)
+}
+
+/// Crossref 工作接口地址：按路径段编码 DOI，保留括号、冒号、分号等合法字符
+fn crossref_works_url(doi: &str) -> anyhow::Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse("https://api.crossref.org/works")?;
+    url.path_segments_mut()
+        .expect("Crossref URL")
+        .extend(doi.split('/'));
+    Ok(url)
 }
 
 pub fn fetch_arxiv(arxiv_id: &str) -> anyhow::Result<ImportCandidate> {
@@ -546,6 +552,16 @@ mod tests {
     <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
   </entry>
 </feed>"#;
+
+    #[test]
+    fn builds_crossref_url_for_special_doi_characters() {
+        let doi = "10.1175/1520-0493(1997)125<3279:ylshms>2.0.co;2";
+        let url = crossref_works_url(doi).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://api.crossref.org/works/10.1175/1520-0493(1997)125%3C3279:ylshms%3E2.0.co;2"
+        );
+    }
 
     #[test]
     fn parses_crossref_response() {
