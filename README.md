@@ -80,7 +80,7 @@ pwsh ./scripts/package-browser.ps1
 | --- | --- |
 | `package-windows.ps1` | `ScholarFS-<版本>-windows-<架构>/`、同名 `.zip`，检测到 Inno Setup 时还会生成 `-setup.exe` |
 | `package-browser.ps1` | `ScholarFS-Connector-<版本>-windows-<架构>/` 与同名 `.zip` |
-| `release.ps1` | 可选自动更新版本号；调用前两套脚本，把产物复制到 `release/` 存档并直接生成 `release/SHA256SUMS.txt`，可选创建、推送标签 |
+| `release.ps1` | 可选自动更新版本号；调用前两套脚本，把产物复制到 `release/` 存档并直接生成 `release/SHA256SUMS-<版本>.txt`，可选创建、推送标签 |
 
 常用参数：两套脚本都支持 `-Target aarch64-pc-windows-msvc` 指定目标架构、`-SkipBuild` 复用已有产物、`-NoZip` 不生成压缩包；`package-windows.ps1` 还支持 `-NoInstaller` 跳过安装程序。
 

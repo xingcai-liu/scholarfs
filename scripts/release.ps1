@@ -9,7 +9,7 @@
 2. 运行 Rust 测试和浏览器扩展测试
 3. 调用 package-windows.ps1 / package-browser.ps1 生成安装包、便携包和插件包
 4. 把发布产物复制到 release/ 目录存档
-5. 在 release/SHA256SUMS.txt 中写入发布产物的 SHA256
+5. 在 release/SHA256SUMS-<版本>.txt 中写入发布产物的 SHA256
 6. 工作区干净时创建 `v<版本>` 标签，可选推送到远端
 
 版本号以 Cargo.toml 的 workspace version 为准。传入 -Version 时脚本会自动更新
@@ -393,7 +393,7 @@ try {
     $artifacts = @($released) | Sort-Object FullName -Unique
 
     Write-Host '正在生成 SHA256 校验和…' -ForegroundColor Cyan
-    $checksumPath = Join-Path $releaseDir 'SHA256SUMS.txt'
+    $checksumPath = Join-Path $releaseDir "SHA256SUMS-$version.txt"
     $checksumLines = foreach ($artifact in $artifacts) {
         $hash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $($artifact.Name)"
