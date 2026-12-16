@@ -1,8 +1,10 @@
 use gpui_kit::component::{
-    Sizable as _,
+    Sizable as _, WindowExt as _,
+    button::Button,
     input::{Input, InputEvent, InputState},
+    link::Link,
     list::ListItem,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
 };
 use gpui_kit::gpui::*;
@@ -12,11 +14,15 @@ use std::collections::HashSet;
 
 use crate::state::{DraggedItemIds, LibraryEvent, LibraryState, NavFilter};
 
+use super::settings::open_settings;
+
 const SECTION_SUBJECTS: &str = "__section_subjects";
 const SECTION_GROUPS: &str = "__section_groups";
 const SECTION_TAGS: &str = "__section_tags";
 /// 标签节点的树 ID 前缀，避免与分组 ID 冲突
 const TAG_NODE_PREFIX: &str = "tag:";
+const DOCS_URL: &str = "https://gitee.com/xingcailiu/scholarfs/blob/master/README.md";
+const GITEE_URL: &str = "https://gitee.com/xingcailiu/scholarfs";
 
 /// 左栏：智能视图 + 学科分类树 + 自定义分组树
 pub struct SidebarPanel {
@@ -25,9 +31,25 @@ pub struct SidebarPanel {
     renaming: Option<RenameState>,
     /// 被用户收起的节点（分组或分区），标签分区默认收起
     collapsed: HashSet<String>,
+    update_state: UpdateState,
     _rename_sub: Option<Subscription>,
     _library_sub: Subscription,
     _tree_sub: Subscription,
+}
+
+/// 帮助菜单中「检查更新」的状态
+#[derive(Clone)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        url: String,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Clone)]
@@ -66,15 +88,49 @@ impl SidebarPanel {
             cx.notify();
         });
 
-        Self {
+        let mut panel = Self {
             library,
             tree,
             renaming: None,
             collapsed,
+            update_state: UpdateState::Idle,
             _rename_sub: None,
             _library_sub: library_events,
             _tree_sub: tree_events,
+        };
+        // 启动时静默查询 Gitee 发布页，有新版本会在帮助菜单中加粗提示
+        panel.check_updates(cx);
+        panel
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking) {
+            return;
         }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async {
+                    scholarfs_core::update::check_latest_release(env!("CARGO_PKG_VERSION"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_state = match result {
+                    Ok(Some(info)) => UpdateState::Available {
+                        version: info.version,
+                        url: info.url,
+                    },
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(err) => UpdateState::Failed {
+                        message: err.to_string(),
+                    },
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
@@ -160,9 +216,12 @@ impl Render for SidebarPanel {
 
         let sidebar = cx.entity();
         let library = self.library.clone();
+        let settings_library = self.library.clone();
         let renaming = self.renaming.clone();
         let menu_library = self.library.clone();
         let menu_sidebar = cx.entity();
+        let update_state = self.update_state.clone();
+        let help_panel = cx.entity().downgrade();
         // 有子节点的分组才显示 +/-；同时把当前折叠集合带进渲染闭包
         let parent_ids: HashSet<String> = self
             .library
@@ -249,6 +308,59 @@ impl Render for SidebarPanel {
                         .context_menu(move |_ix, entry, menu, _window, cx| {
                             build_tree_context_menu(menu, entry, &menu_library, &menu_sidebar, cx)
                         }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(0xe2e2e5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Button::new("sidebar-settings-button")
+                                        .small()
+                                        .w_full()
+                                        .label("设置")
+                                        .on_click(move |_, window, cx| {
+                                            open_settings(settings_library.clone(), window, cx);
+                                        }),
+                                ),
+                            )
+                            .child(
+                                Button::new("sidebar-help-button")
+                                    .small()
+                                    .label("帮助")
+                                    .dropdown_caret(true)
+                                    .dropdown_menu_with_anchor(
+                                        Anchor::BottomLeft,
+                                        move |menu, _window, _cx| {
+                                            let update_item = build_update_menu_item(
+                                                update_state.clone(),
+                                                help_panel.clone(),
+                                            );
+                                            menu.item(
+                                                PopupMenuItem::new("文档").on_click(|_, _, cx| {
+                                                    cx.open_url(DOCS_URL);
+                                                }),
+                                            )
+                                            .item(update_item)
+                                            .separator()
+                                            .item(
+                                                PopupMenuItem::new("关于").on_click(
+                                                    |_, window, cx| {
+                                                        open_about(window, cx);
+                                                    },
+                                                ),
+                                            )
+                                        },
+                                    ),
+                            ),
                     ),
             )
     }
@@ -624,6 +736,104 @@ fn build_tree_context_menu(
         .item(PopupMenuItem::new(delete_label).on_click(move |_, _, cx| {
             delete_library.update(cx, |state, cx| state.delete_group(&delete_id, cx));
         }))
+}
+
+/// 帮助菜单中的「检查更新」项：有新版本时加粗并显示版本号，点击打开发布页
+fn build_update_menu_item(
+    state: UpdateState,
+    panel: WeakEntity<SidebarPanel>,
+) -> PopupMenuItem {
+    match state {
+        UpdateState::Available { version, url } => {
+            let label = format!("检查更新（发现新版本 v{version}）");
+            PopupMenuItem::element(move |_, _| {
+                div().font_weight(FontWeight::BOLD).child(label.clone())
+            })
+            .accessibility_label("发现新版本")
+            .on_click(move |_, _, cx| {
+                cx.open_url(&url);
+            })
+        }
+        UpdateState::Checking => PopupMenuItem::new("检查更新中…").disabled(true),
+        UpdateState::UpToDate => {
+            PopupMenuItem::new("检查更新").on_click(move |_, _, cx| {
+                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            })
+        }
+        UpdateState::Failed { message } => {
+            let label = format!("检查更新（失败：{message}，点击重试）");
+            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            })
+        }
+        UpdateState::Idle => {
+            PopupMenuItem::new("检查更新").on_click(move |_, _, cx| {
+                let _ = panel.update(cx, |this, cx| this.check_updates(cx));
+            })
+        }
+    }
+}
+
+/// 帮助 → 关于：展示软件名称、版本、许可、版权、作者与仓库链接
+fn open_about(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let info_row = |label: &'static str, value: SharedString| {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(56.0))
+                        .flex_none()
+                        .text_color(rgb(0x6b6b70))
+                        .child(label),
+                )
+                .child(value)
+        };
+        dialog
+            .title("关于")
+            .width(px(460.0))
+            .centered()
+            .close_button(true)
+            .ok_text("确定")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child("索栈 ScholarFS"),
+                    )
+                    .child(info_row("版本", env!("CARGO_PKG_VERSION").into()))
+                    .child(info_row(
+                        "许可",
+                        "木兰宽松许可证，第2版（Mulan PSL v2）".into(),
+                    ))
+                    .child(info_row("版权", "Copyright © 2026 Xingcai Liu".into()))
+                    .child(info_row("作者", "Xingcai Liu".into()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(56.0))
+                                    .flex_none()
+                                    .text_color(rgb(0x6b6b70))
+                                    .child("Gitee"),
+                            )
+                            .child(
+                                Link::new("about-gitee-link")
+                                    .href(GITEE_URL)
+                                    .child(GITEE_URL),
+                            ),
+                    ),
+            )
+    });
 }
 
 fn build_tree_items(state: &LibraryState, collapsed: &HashSet<String>) -> Vec<TreeItem> {

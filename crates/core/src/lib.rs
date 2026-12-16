@@ -7,4 +7,7 @@ pub mod indexer;
 pub mod models;
 pub mod store;
 pub mod tags;
+pub mod update;
 pub mod watcher;
+#[cfg(windows)]
+pub mod word;

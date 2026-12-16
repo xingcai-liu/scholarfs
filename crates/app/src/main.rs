@@ -22,7 +22,7 @@ fn main() {
         .run(move |cx: &mut App| {
             // 初始化 gpui-component 主题、图标与组件上下文
             component::init(cx);
-            // Ctrl+Shift+C：用「配置」中的默认格式复制引文
+            // Ctrl+Shift+C：用「设置」中的默认格式复制引文
             cx.bind_keys([KeyBinding::new(
                 "ctrl-shift-c",
                 workspace::CopyCitation,

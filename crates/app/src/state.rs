@@ -7,6 +7,7 @@ use scholarfs_core::models::{Group, GroupKind, Item, ItemType, ReadStatus};
 use scholarfs_core::store::{LibraryStore, LocalizationResult, LocalizationSummary, StoreError};
 use scholarfs_core::tags;
 use scholarfs_core::watcher::LibraryChange;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -240,6 +241,8 @@ impl LibraryState {
         cx: &mut Context<Self>,
     ) -> Result<(), StoreError> {
         self.store.save_config(config)?;
+        // 视图配置中的排序列与方向会改变条目顺序
+        self.recompute();
         self.changed(LibraryEvent::SettingsChanged, cx);
         Ok(())
     }
@@ -773,13 +776,22 @@ impl LibraryState {
             ids = matched;
         }
 
+        let view = &self.store.config.view;
+        let sort_column = view.sort_column.as_str();
         let items = &self.store.items;
         ids.sort_by(|a, b| match (items.get(a), items.get(b)) {
-            (Some(left), Some(right)) => right
-                .year
-                .cmp(&left.year)
-                .then_with(|| left.title.cmp(&right.title)),
-            _ => std::cmp::Ordering::Equal,
+            (Some(left), Some(right)) => {
+                let primary = compare_items(left, right, sort_column);
+                let primary = if view.sort_ascending {
+                    primary
+                } else {
+                    primary.reverse()
+                };
+                primary
+                    .then_with(|| left.title.cmp(&right.title))
+                    .then_with(|| left.id.cmp(&right.id))
+            }
+            _ => Ordering::Equal,
         });
         self.filtered_item_ids = ids;
     }
@@ -919,6 +931,35 @@ fn listing_needs_refresh(
         || previous.abstract_text != updated.abstract_text
         || previous.tags != updated.tags
         || previous.keywords != updated.keywords
+}
+
+/// 按中间栏当前选中的排序列比较两条文献；未知列键回落到年份
+fn compare_items(left: &Item, right: &Item, column: &str) -> Ordering {
+    match column {
+        "title" => left.title.cmp(&right.title),
+        "first_author" => first_author_sort_key(left).cmp(&first_author_sort_key(right)),
+        "item_type" => item_type_label(&left.item_type).cmp(item_type_label(&right.item_type)),
+        "venue" => left.venue.cmp(&right.venue),
+        "attachments" => left.attachments.len().cmp(&right.attachments.len()),
+        "read_status" => read_status_rank(&left.agent_metadata.read_status)
+            .cmp(&read_status_rank(&right.agent_metadata.read_status)),
+        _ => left.year.cmp(&right.year),
+    }
+}
+
+fn first_author_sort_key(item: &Item) -> String {
+    item.authors
+        .first()
+        .map(|author| format!("{} {}", author.first.trim(), author.last.trim()))
+        .unwrap_or_default()
+}
+
+fn read_status_rank(status: &ReadStatus) -> u8 {
+    match status {
+        ReadStatus::Unread => 0,
+        ReadStatus::Skimmed => 1,
+        ReadStatus::Analyzed => 2,
+    }
 }
 
 pub fn item_type_label(item_type: &ItemType) -> &'static str {

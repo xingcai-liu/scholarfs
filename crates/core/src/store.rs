@@ -212,6 +212,7 @@ impl LibraryStore {
                 template: "[{index}] {authors_last_first}. \"{title}\", {venue}, \
                            {year}, {volume}({issue}): {pages}. DOI: {doi}"
                     .to_string(),
+                in_text_template: "[{index}]".to_string(),
             }],
         };
         write_json_atomic(&path, &sample)?;
@@ -1493,6 +1494,7 @@ mod tests {
             storage_root: "papers/pdf".into(),
             auto_extract_pdf_text: false,
             default_citation_format: CitationFormat::Ris.storage_key().into(),
+            view: Default::default(),
         };
         store.save_config(config.clone()).unwrap();
         let first = store
@@ -1572,6 +1574,36 @@ mod tests {
         assert_eq!(store.config, original);
         assert_eq!(store.paths.storage, storage);
         assert_eq!(LibraryStore::open(dir.path()).unwrap().config, original);
+    }
+
+    #[test]
+    fn test_view_config_defaults_and_persists() {
+        use crate::config::{CONFIG_FILENAME, ViewConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        // 旧版 config.json 缺少 view 字段时按默认列与默认排序加载
+        fs::write(
+            dir.path().join(CONFIG_FILENAME),
+            r#"{"library_name":"旧库","storage_root":"storage","auto_extract_pdf_text":true,"default_citation_format":"apa"}"#,
+        )
+        .unwrap();
+        let mut store = LibraryStore::open(dir.path()).unwrap();
+        assert_eq!(store.config.view, ViewConfig::default());
+
+        store
+            .save_config(LibraryConfig {
+                view: ViewConfig {
+                    visible_columns: vec!["title".into(), "year".into()],
+                    sort_column: "title".into(),
+                    sort_ascending: true,
+                },
+                ..store.config.clone()
+            })
+            .unwrap();
+        let reloaded = LibraryStore::open(dir.path()).unwrap();
+        assert_eq!(reloaded.config.view.visible_columns, vec!["title", "year"]);
+        assert_eq!(reloaded.config.view.sort_column, "title");
+        assert!(reloaded.config.view.sort_ascending);
     }
 
     #[test]

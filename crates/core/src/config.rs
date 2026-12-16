@@ -24,10 +24,60 @@ pub struct LibraryConfig {
     /// 复制引文时使用的默认格式键（内置或 citation_styles.json 中的自定义 key）
     #[serde(default = "default_citation_format")]
     pub default_citation_format: String,
+    /// 中栏表格的列显示与排序偏好
+    #[serde(default)]
+    pub view: ViewConfig,
 }
 
 fn default_citation_format() -> String {
     "apa".to_string()
+}
+
+/// 中间条目表的视图偏好：显示哪些列、按哪一列排序以及排序方向
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewConfig {
+    /// 需要显示的列键，保存时按默认列顺序排列
+    #[serde(default = "default_visible_columns")]
+    pub visible_columns: Vec<String>,
+    /// 排序字段键，对应中间栏列键
+    #[serde(default = "default_sort_column")]
+    pub sort_column: String,
+    /// 是否升序；默认按年份降序
+    #[serde(default = "default_sort_ascending")]
+    pub sort_ascending: bool,
+}
+
+pub fn default_visible_columns() -> Vec<String> {
+    [
+        "item_type",
+        "title",
+        "first_author",
+        "year",
+        "venue",
+        "attachments",
+        "read_status",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+pub fn default_sort_column() -> String {
+    "year".to_string()
+}
+
+pub fn default_sort_ascending() -> bool {
+    false
+}
+
+impl Default for ViewConfig {
+    fn default() -> Self {
+        Self {
+            visible_columns: default_visible_columns(),
+            sort_column: default_sort_column(),
+            sort_ascending: default_sort_ascending(),
+        }
+    }
 }
 
 impl Default for LibraryConfig {
@@ -37,6 +87,7 @@ impl Default for LibraryConfig {
             storage_root: PathBuf::from(DIR_DEFAULT_STORAGE),
             auto_extract_pdf_text: true,
             default_citation_format: default_citation_format(),
+            view: ViewConfig::default(),
         }
     }
 }

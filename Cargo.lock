@@ -6522,6 +6522,7 @@ dependencies = [
  "uds_windows",
  "ulid",
  "unicode-normalization",
+ "windows 0.61.3",
 ]
 
 [[package]]

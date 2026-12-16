@@ -10,10 +10,22 @@ use gpui_kit::prelude::FluentBuilder as _;
 use scholarfs_core::citation::{CitationFormat, CitationStyle};
 use scholarfs_core::importer;
 use scholarfs_core::models::{Item, ReadStatus};
+#[cfg(windows)]
+use scholarfs_core::word;
 use std::path::{Path, PathBuf};
 
-use super::settings::open_settings;
 use crate::state::{DraggedItemIds, LibraryEvent, LibraryState, item_type_label, read_status_label};
+
+/// 中间栏可配置列的键与显示名，顺序即默认列顺序；设置面板与表格共用
+pub(crate) const TABLE_COLUMNS: [(&str, &str); 7] = [
+    ("item_type", "类型"),
+    ("title", "标题"),
+    ("first_author", "第一作者"),
+    ("year", "年份"),
+    ("venue", "期刊 / 来源"),
+    ("attachments", "附件"),
+    ("read_status", "AI 状态"),
+];
 
 /// 中栏：检索栏 + 虚拟滚动条目表
 pub struct ItemTablePanel {
@@ -66,6 +78,7 @@ impl ItemTablePanel {
                     | LibraryEvent::GroupsChanged
                     | LibraryEvent::CheckedChanged
                     | LibraryEvent::ItemRefreshed { .. }
+                    | LibraryEvent::SettingsChanged
             ) {
                 this.table.update(cx, |state, cx| state.refresh(cx));
             }
@@ -269,7 +282,7 @@ impl ItemTablePanel {
         cx.notify();
     }
 
-    /// 使用「配置」中的默认引文格式复制（菜单项与 Ctrl+Shift+C 共用）
+    /// 使用「设置」中的默认引文格式复制（菜单项与 Ctrl+Shift+C 共用）
     pub fn copy_default_citation(&mut self, cx: &mut Context<Self>) {
         let format = self.library.read(cx).default_citation_style();
         self.copy_citation_for(None, format, cx);
@@ -625,13 +638,229 @@ impl ItemTablePanel {
         })
         .detach();
     }
+
+    /// 把勾选/当前条目作为一条文内引文插入 Word（或 WPS 文字）光标处
+    #[cfg(windows)]
+    fn insert_into_word(&mut self, cx: &mut Context<Self>) {
+        let ids = self.library.read(cx).checked_or_selected_item_ids();
+        if ids.is_empty() {
+            self.status = Some("请先勾选或选中至少一条文献".into());
+            cx.notify();
+            return;
+        }
+        let style = self.library.read(cx).default_citation_style();
+        if !style.supports_in_text() {
+            self.status = Some(
+                format!(
+                    "{} 是整库交换格式，没有文内引文；请先在「设置」中改用 APA、GB/T 7714 等格式",
+                    style.label
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let extra = ids.clone();
+        self.run_word_task(
+            format!(
+                "正在连接 Word / WPS 文字，插入 {} 条 {} 引文…",
+                ids.len(),
+                style.label
+            ),
+            WordAction::Insert(ids.len()),
+            extra,
+            move |style, items| word::insert_citations(style, &ids, items),
+            cx,
+        );
+    }
+
+    /// 按当前默认格式重算全文引用编号并刷新文献列表
+    #[cfg(windows)]
+    fn refresh_word_document(&mut self, cx: &mut Context<Self>) {
+        self.run_word_task(
+            "正在更新 Word 中的引用与文献列表…".to_string(),
+            WordAction::Refresh,
+            Vec::new(),
+            word::refresh,
+            cx,
+        );
+    }
+
+    /// 在文末生成文献列表（已存在时只更新）
+    #[cfg(windows)]
+    fn insert_word_bibliography(&mut self, cx: &mut Context<Self>) {
+        self.run_word_task(
+            "正在生成 Word 文献列表…".to_string(),
+            WordAction::Bibliography,
+            Vec::new(),
+            word::insert_bibliography,
+            cx,
+        );
+    }
+
+    /// 先读文档里已引用的条目，再连同 `extra_ids` 一起取快照交给后台执行，
+    /// 避免每次操作都克隆整个文献库。
+    #[cfg(windows)]
+    fn run_word_task<F>(
+        &mut self,
+        pending: String,
+        action: WordAction,
+        extra_ids: Vec<String>,
+        task: F,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&CitationStyle, &[Item]) -> anyhow::Result<word::WordOutcome> + Send + 'static,
+    {
+        self.status = Some(pending.into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let inspection = cx
+                .background_executor()
+                .spawn(async { word::inspect() })
+                .await;
+            let inspection = match inspection {
+                Ok(info) => info,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = Some(word_error(&err).into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let prepared = this.update(cx, |this, cx| {
+                let style = this.library.read(cx).default_citation_style();
+                let ids = inspection
+                    .cited_ids
+                    .iter()
+                    .chain(extra_ids.iter())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (style, this.snapshot_items(cx, ids))
+            });
+            let Ok((style, known)) = prepared else {
+                return;
+            };
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { task(&style, &known) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = Some(match outcome {
+                    Ok(outcome) => word_success(action, &outcome),
+                    Err(err) => word_error(&err),
+                }
+                .into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 只克隆指定条目，供后台 Word 操作按 ID 渲染引用
+    #[cfg(windows)]
+    fn snapshot_items(&self, cx: &App, ids: impl IntoIterator<Item = String>) -> Vec<Item> {
+        let state = self.library.read(cx);
+        let mut seen = std::collections::HashSet::new();
+        let mut snapshot = Vec::new();
+        for id in ids {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(item) = state.store.items.get(&id) {
+                snapshot.push(item.clone());
+            }
+        }
+        snapshot
+    }
+}
+
+/// 后台 Word 操作失败时统一前缀，便于区分普通错误
+#[cfg(windows)]
+fn word_error(err: &anyhow::Error) -> String {
+    format!("Word 联动失败：{err:#}")
+}
+
+/// Word 菜单的三个命令，决定完成提示的措辞
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum WordAction {
+    /// 插入若干条文献的引文
+    Insert(usize),
+    /// 重算编号并刷新引用
+    Refresh,
+    /// 生成或更新文末文献列表
+    Bibliography,
+}
+
+/// 成功提示：引用数量、文献列表数量与缺失条目
+#[cfg(windows)]
+fn word_success(action: WordAction, outcome: &word::WordOutcome) -> String {
+    let mut text = match action {
+        WordAction::Insert(count) => format!(
+            "已在{}中插入 {count} 条文献的引文",
+            outcome.application
+        ),
+        WordAction::Refresh => format!(
+            "已在{}中更新 {} 处引用",
+            outcome.application, outcome.citations
+        ),
+        WordAction::Bibliography => format!("已在{}中生成文献列表", outcome.application),
+    };
+    if outcome.bibliography > 0 && !matches!(action, WordAction::Bibliography) {
+        text.push_str(&format!("、更新 {} 个文献列表", outcome.bibliography));
+    }
+    if outcome.missing > 0 {
+        text.push_str(&format!(
+            "；有 {} 条文献已不在库中，对应位置显示为占位文本",
+            outcome.missing
+        ));
+    }
+    text
+}
+
+/// 工具栏上的 Word 入口：点击默认插入引文，其余操作收进下拉菜单
+#[cfg(windows)]
+fn word_toolbar_button(panel: WeakEntity<ItemTablePanel>) -> AnyElement {
+    let insert_panel = panel.clone();
+    let refresh_panel = panel;
+    DropdownButton::new("word-menu")
+        .small()
+        .button(
+            Button::new("word-button")
+                .small()
+                .label("Word")
+                .on_click(move |_, _, cx| {
+                    let _ = insert_panel.update(cx, |this, cx| this.insert_into_word(cx));
+                }),
+        )
+        .dropdown_menu(move |menu, _window, _cx| {
+            let bibliography_panel = refresh_panel.clone();
+            let update_panel = refresh_panel.clone();
+            menu.item(
+                PopupMenuItem::new("更新引用与文献列表").on_click(move |_, _, cx| {
+                    let _ = update_panel.update(cx, |this, cx| this.refresh_word_document(cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new("插入文献列表").on_click(move |_, _, cx| {
+                    let _ = bibliography_panel
+                        .update(cx, |this, cx| this.insert_word_bibliography(cx));
+                }),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(not(windows))]
+fn word_toolbar_button(_panel: WeakEntity<ItemTablePanel>) -> AnyElement {
+    div().into_any_element()
 }
 
 impl Render for ItemTablePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.library.read(cx).filtered_item_ids.len();
         let library = self.library.clone();
-        let settings_library = self.library.clone();
         let default_format = self.library.read(cx).default_citation_style();
         let panel = cx.entity().downgrade();
         let status = self.status.clone().unwrap_or_else(|| {
@@ -644,6 +873,7 @@ impl Render for ItemTablePanel {
         let doi_panel = panel.clone();
         let doi_menu_panel = panel.clone();
         let actions_panel = panel.clone();
+        let word_panel = panel.clone();
         let checked_count = self.library.read(cx).checked_item_ids.len();
         let count_label = if checked_count > 0 {
             format!("{count} 条 · 已选 {checked_count}")
@@ -678,6 +908,13 @@ impl Render for ItemTablePanel {
                             .text_color(rgb(0x8a8a90))
                             .child(count_label.clone()),
                     )
+                    .child(Button::new("new-item").small().label("新建").on_click(
+                        move |_, _, cx| {
+                            library.update(cx, |state, cx| {
+                                state.create_item(cx);
+                            });
+                        },
+                    ))
                     .child(
                         // 导入入口：直接点击默认按剪贴板 DOI / arXiv 抓取，其余方式收进下拉菜单
                         DropdownButton::new("import-menu")
@@ -724,13 +961,6 @@ impl Render for ItemTablePanel {
                                 )
                             }),
                     )
-                    .child(Button::new("new-item").small().label("新建").on_click(
-                        move |_, _, cx| {
-                            library.update(cx, |state, cx| {
-                                state.create_item(cx);
-                            });
-                        },
-                    ))
                     .child(
                         DropdownButton::new("item-actions")
                             .button(Button::new("item-actions-button").small().label("操作"))
@@ -743,14 +973,7 @@ impl Render for ItemTablePanel {
                                 )
                             }),
                     )
-                    .child(
-                        Button::new("item-settings-button")
-                            .small()
-                            .label("配置")
-                            .on_click(move |_, window, cx| {
-                                open_settings(settings_library.clone(), window, cx);
-                            }),
-                    ),
+                    .child(word_toolbar_button(word_panel)),
             )
             .child(
                 div()
@@ -900,25 +1123,46 @@ impl ItemTableDelegate {
             .get(row_ix)
             .and_then(|id| state.store.items.get(id))
     }
+
+    /// 按设置中的列配置过滤并保持默认列顺序；没有有效配置时显示全部列
+    fn visible_columns(&self, cx: &App) -> Vec<(&'static str, &'static str)> {
+        let state = self.library.read(cx);
+        let configured = &state.store.config.view.visible_columns;
+        let columns: Vec<_> = TABLE_COLUMNS
+            .iter()
+            .copied()
+            .filter(|(key, _)| configured.iter().any(|item| item == key))
+            .collect();
+        if columns.is_empty() {
+            TABLE_COLUMNS.to_vec()
+        } else {
+            columns
+        }
+    }
 }
 
 impl TableDelegate for ItemTableDelegate {
-    fn columns_count(&self, _: &App) -> usize {
-        7
+    fn columns_count(&self, cx: &App) -> usize {
+        self.visible_columns(cx).len()
     }
 
     fn rows_count(&self, cx: &App) -> usize {
         self.library.read(cx).filtered_item_ids.len()
     }
 
-    fn column(&self, col_ix: usize, _: &App) -> Column {
-        match col_ix {
-            0 => Column::new("item_type", "类型").width(px(84.0)),
-            1 => Column::new("title", "标题").width(px(360.0)),
-            2 => Column::new("first_author", "第一作者").width(px(110.0)),
-            3 => Column::new("year", "年份").width(px(64.0)).text_right(),
-            4 => Column::new("venue", "期刊 / 来源").width(px(160.0)),
-            5 => Column::new("attachments", "附件")
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
+        let key = self
+            .visible_columns(cx)
+            .get(col_ix)
+            .map(|(key, _)| *key)
+            .unwrap_or("title");
+        match key {
+            "item_type" => Column::new("item_type", "类型").width(px(84.0)),
+            "title" => Column::new("title", "标题").width(px(360.0)),
+            "first_author" => Column::new("first_author", "第一作者").width(px(110.0)),
+            "year" => Column::new("year", "年份").width(px(64.0)).text_right(),
+            "venue" => Column::new("venue", "期刊 / 来源").width(px(160.0)),
+            "attachments" => Column::new("attachments", "附件")
                 .width(px(56.0))
                 .text_center(),
             _ => Column::new("read_status", "AI 状态").width(px(84.0)),
@@ -1005,9 +1249,17 @@ impl TableDelegate for ItemTableDelegate {
         let Some(item) = self.item_at(row_ix, cx) else {
             return div().into_any_element();
         };
+        let visible_columns = self.visible_columns(cx);
+        let column_key = visible_columns
+            .get(col_ix)
+            .map(|(key, _)| *key)
+            .unwrap_or("title");
+        let has_type_column = visible_columns
+            .iter()
+            .any(|(key, _)| *key == "item_type");
 
-        match col_ix {
-            0 => {
+        match column_key {
+            "item_type" => {
                 let item_id = item.id.clone();
                 let checked = self
                     .library
@@ -1015,38 +1267,17 @@ impl TableDelegate for ItemTableDelegate {
                     .checked_item_ids
                     .iter()
                     .any(|id| id == &item_id);
-                let library = self.library.clone();
                 let label = item_type_label(&item.item_type);
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        div()
-                            .id(("row-check", row_ix))
-                            .flex_none()
-                            .size(px(13.0))
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(if checked {
-                                rgb(0x2f6feb)
-                            } else {
-                                rgb(0xbfbfc6)
-                            })
-                            .bg(if checked { rgb(0x2f6feb) } else { rgb(0xffffff) })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(10.0))
-                            .text_color(rgb(0xffffff))
-                            .when(checked, |this| this.child("✓"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                library.update(cx, |state, cx| {
-                                    state.toggle_checked_item(&item_id, cx)
-                                });
-                            }),
-                    )
+                    .child(render_row_checkbox(
+                        row_ix,
+                        item_id,
+                        checked,
+                        self.library.clone(),
+                    ))
                     .child(
                         div()
                             .text_xs()
@@ -1055,27 +1286,52 @@ impl TableDelegate for ItemTableDelegate {
                     )
                     .into_any_element()
             }
-            1 => div()
-                .overflow_hidden()
-                .child(SharedString::from(item.title.clone()))
-                .into_any_element(),
-            2 => div()
+            "title" => {
+                // 隐藏类型列时勾选框前移到标题列，保留多选能力
+                let item_id = item.id.clone();
+                let checked = self
+                    .library
+                    .read(cx)
+                    .checked_item_ids
+                    .iter()
+                    .any(|id| id == &item_id);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .overflow_hidden()
+                    .when(!has_type_column, |row| {
+                        row.child(render_row_checkbox(
+                            row_ix,
+                            item_id,
+                            checked,
+                            self.library.clone(),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .child(SharedString::from(item.title.clone())),
+                    )
+                    .into_any_element()
+            }
+            "first_author" => div()
                 .overflow_hidden()
                 .child(first_author(item))
                 .into_any_element(),
-            3 => div()
+            "year" => div()
                 .child(
                     item.year
                         .map(|year| year.to_string())
                         .unwrap_or_default(),
                 )
                 .into_any_element(),
-            4 => div()
+            "venue" => div()
                 .overflow_hidden()
                 .text_color(rgb(0x5b5b61))
                 .child(SharedString::from(item.venue.clone()))
                 .into_any_element(),
-            5 => div()
+            "attachments" => div()
                 .text_xs()
                 .text_color(rgb(0x6b6b70))
                 .child(if item.attachments.is_empty() {
@@ -1126,6 +1382,38 @@ impl TableDelegate for ItemTableDelegate {
             .text_color(cx.theme().muted_foreground)
             .child("没有匹配的条目，试试清空搜索或切换左侧分组")
     }
+}
+
+/// 行内多选勾选框，供类型列或标题列复用
+fn render_row_checkbox(
+    row_ix: usize,
+    item_id: String,
+    checked: bool,
+    library: Entity<LibraryState>,
+) -> AnyElement {
+    div()
+        .id(("row-check", row_ix))
+        .flex_none()
+        .size(px(13.0))
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(if checked {
+            rgb(0x2f6feb)
+        } else {
+            rgb(0xbfbfc6)
+        })
+        .bg(if checked { rgb(0x2f6feb) } else { rgb(0xffffff) })
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.0))
+        .text_color(rgb(0xffffff))
+        .when(checked, |this| this.child("✓"))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            library.update(cx, |state, cx| state.toggle_checked_item(&item_id, cx));
+        })
+        .into_any_element()
 }
 
 fn first_author(item: &Item) -> SharedString {

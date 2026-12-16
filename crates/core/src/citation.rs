@@ -85,6 +85,9 @@ pub struct CustomCitationStyle {
     pub file_label: String,
     /// 占位符模板，例如 `{authors} ({year}). {title}. {venue}.`
     pub template: String,
+    /// 文内引文模板，例如 `({first_author}, {year})`；含 `{index}` 时按数字编号制处理
+    #[serde(default)]
+    pub in_text_template: String,
 }
 
 fn default_custom_extension() -> String {
@@ -111,6 +114,7 @@ pub struct CitationStyle {
     pub file_label: String,
     builtin: Option<CitationFormat>,
     template: Option<String>,
+    in_text_template: Option<String>,
 }
 
 impl CitationStyle {
@@ -122,10 +126,12 @@ impl CitationStyle {
             file_label: format.file_label().to_string(),
             builtin: Some(format),
             template: None,
+            in_text_template: None,
         }
     }
 
     pub fn custom(style: CustomCitationStyle) -> Self {
+        let in_text_template = style.in_text_template.trim().to_string();
         Self {
             key: style.key,
             label: style.label,
@@ -133,6 +139,11 @@ impl CitationStyle {
             file_label: style.file_label,
             builtin: None,
             template: Some(style.template),
+            in_text_template: if in_text_template.is_empty() {
+                None
+            } else {
+                Some(in_text_template)
+            },
         }
     }
 
@@ -146,6 +157,57 @@ impl CitationStyle {
             Some(format) => format_items(items, format),
             None => format_template_items(items, self.template.as_deref().unwrap_or_default()),
         }
+    }
+
+    /// 是否支持文内引文：BibTeX / RIS 是整库交换格式，没有文内引文
+    pub fn supports_in_text(&self) -> bool {
+        !matches!(
+            self.builtin,
+            Some(CitationFormat::BibTeX) | Some(CitationFormat::Ris)
+        )
+    }
+
+    /// 数字编号制（文内引文显示编号而不是作者-年份）
+    pub fn is_numeric(&self) -> bool {
+        match self.builtin {
+            Some(CitationFormat::GbT7714) => true,
+            Some(_) => false,
+            None => self
+                .in_text_template
+                .as_deref()
+                .is_some_and(|template| template.contains("{index}")),
+        }
+    }
+
+    /// 渲染一组文内引文；`number` 是该文献在文档中的编号（数字制使用）
+    pub fn format_in_text(&self, entries: &[(&Item, usize)]) -> String {
+        if entries.is_empty() {
+            return String::new();
+        }
+        match self.builtin {
+            Some(CitationFormat::BibTeX | CitationFormat::Ris) => String::new(),
+            Some(format) => builtin_in_text(format, entries),
+            None => custom_in_text(self.in_text_template.as_deref().unwrap_or_default(), entries),
+        }
+    }
+
+    /// 按给定编号渲染文献列表，条目之间以空行分隔
+    pub fn format_numbered_items(&self, entries: &[(&Item, usize)]) -> String {
+        let total = entries.len();
+        entries
+            .iter()
+            .map(|(item, number)| match self.builtin {
+                Some(CitationFormat::GbT7714) => gb_item(item, true, *number),
+                Some(format) => text_item(item, format, false, *number),
+                None => render_template_item(
+                    self.template.as_deref().unwrap_or_default(),
+                    item,
+                    *number,
+                    total,
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
@@ -180,6 +242,7 @@ pub fn load_custom_styles(path: &Path) -> anyhow::Result<Vec<CustomCitationStyle
             file_extension,
             file_label,
             template,
+            in_text_template,
         } = style;
         let key = key.trim().to_lowercase();
         if key.is_empty() {
@@ -221,6 +284,7 @@ pub fn load_custom_styles(path: &Path) -> anyhow::Result<Vec<CustomCitationStyle
             file_extension,
             file_label,
             template,
+            in_text_template: in_text_template.trim().to_string(),
         });
     }
     Ok(styles)
@@ -234,6 +298,190 @@ pub fn format_template_items(items: &[&Item], template: &str) -> String {
         .map(|(index, item)| render_template_item(template, item, index + 1, items.len()))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// 作者-年份制的文献列表顺序：首位作者姓氏 → 年份 → 标题
+pub fn sort_items_for_bibliography(items: &mut [&Item]) {
+    items.sort_by_key(|item| {
+        (
+            item.authors
+                .first()
+                .map(author_surname)
+                .unwrap_or_default()
+                .to_lowercase(),
+            item.year.unwrap_or(i32::MAX),
+            item.title.trim().to_lowercase(),
+        )
+    });
+}
+
+fn builtin_in_text(format: CitationFormat, entries: &[(&Item, usize)]) -> String {
+    match format {
+        CitationFormat::GbT7714 => {
+            let numbers = entries.iter().map(|(_, number)| *number).collect::<Vec<_>>();
+            format!("[{}]", compress_numbers(&numbers))
+        }
+        CitationFormat::Apa => format!(
+            "({})",
+            entries
+                .iter()
+                .map(|(item, _)| format!(
+                    "{}, {}",
+                    in_text_authors(item, format),
+                    in_text_year(item)
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        CitationFormat::Mla => format!(
+            "({})",
+            entries
+                .iter()
+                .map(|(item, _)| in_text_authors(item, format))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        CitationFormat::Chicago => format!(
+            "({})",
+            entries
+                .iter()
+                .map(|(item, _)| format!(
+                    "{} {}",
+                    in_text_authors(item, format),
+                    in_text_year(item)
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        _ => String::new(),
+    }
+}
+
+fn custom_in_text(template: &str, entries: &[(&Item, usize)]) -> String {
+    let template = template.trim();
+    let template = if template.is_empty() {
+        "({first_author}, {year})"
+    } else {
+        template
+    };
+    let (opening, closing, core) = split_wrapper(template);
+    if core.contains("{index}") {
+        let numbers = entries.iter().map(|(_, number)| *number).collect::<Vec<_>>();
+        let inner = core.replace("{index}", &compress_numbers(&numbers));
+        return match (opening, closing) {
+            (Some(open), Some(close)) => format!("{open}{inner}{close}"),
+            _ => inner,
+        };
+    }
+    let parts = entries
+        .iter()
+        .map(|(item, number)| render_in_text_template(core, item, *number))
+        .collect::<Vec<_>>()
+        .join("; ");
+    match (opening, closing) {
+        (Some(open), Some(close)) => format!("{open}{parts}{close}"),
+        _ => parts,
+    }
+}
+
+/// 拆掉模板最外层的括号，多条引文共用一对外层括号
+fn split_wrapper(template: &str) -> (Option<char>, Option<char>, &str) {
+    let bytes = template.as_bytes();
+    if bytes.len() >= 2 {
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if matches!((first, last), (b'(', b')') | (b'[', b']')) {
+            return (
+                Some(first as char),
+                Some(last as char),
+                &template[1..template.len() - 1],
+            );
+        }
+    }
+    (None, None, template)
+}
+
+fn render_in_text_template(template: &str, item: &Item, number: usize) -> String {
+    let replacements = [
+        (
+            "{first_author}",
+            item.authors
+                .first()
+                .map(author_surname)
+                .unwrap_or_else(|| "Anonymous".to_string()),
+        ),
+        ("{authors}", in_text_authors(item, CitationFormat::Apa)),
+        ("{year}", in_text_year(item)),
+        ("{index}", number.to_string()),
+        ("{title}", item.title.trim().to_string()),
+    ];
+    let mut text = template.to_string();
+    for (token, value) in replacements {
+        text = text.replace(token, &value);
+    }
+    text
+}
+
+fn in_text_authors(item: &Item, format: CitationFormat) -> String {
+    let names = &item.authors;
+    match names.len() {
+        0 => "Anonymous".to_string(),
+        1 => author_surname(&names[0]),
+        2 => {
+            let separator = if matches!(format, CitationFormat::Apa) {
+                " & "
+            } else {
+                " and "
+            };
+            format!(
+                "{}{separator}{}",
+                author_surname(&names[0]),
+                author_surname(&names[1])
+            )
+        }
+        _ => format!("{} et al.", author_surname(&names[0])),
+    }
+}
+
+fn author_surname(author: &Author) -> String {
+    if author.last.trim().is_empty() {
+        author.first.trim().to_string()
+    } else {
+        author.last.trim().to_string()
+    }
+}
+
+fn in_text_year(item: &Item) -> String {
+    item.year
+        .map(|year| year.to_string())
+        .unwrap_or_else(|| "n.d.".to_string())
+}
+
+/// 把编号压缩成 `1,2` / `1-3` 形式，得到 `[1-3, 5]` 这样的文内引文
+fn compress_numbers(numbers: &[usize]) -> String {
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < sorted.len() {
+        let start = sorted[index];
+        let mut end = start;
+        while index + 1 < sorted.len() && sorted[index + 1] == end + 1 {
+            index += 1;
+            end = sorted[index];
+        }
+        if end >= start + 2 {
+            parts.push(format!("{start}-{end}"));
+        } else if end == start + 1 {
+            parts.push(start.to_string());
+            parts.push(end.to_string());
+        } else {
+            parts.push(start.to_string());
+        }
+        index += 1;
+    }
+    parts.join(",")
 }
 
 fn render_template_item(template: &str, item: &Item, number: usize, total: usize) -> String {
@@ -1048,6 +1296,137 @@ mod tests {
         assert!(ris.contains("SP  - 5998"));
         assert!(ris.contains("EP  - 6008"));
         assert!(ris.ends_with("ER  - "));
+    }
+
+    #[test]
+    fn renders_in_text_citations() {
+        let first = sample_item();
+        let mut second = sample_item();
+        second.title = "BERT".to_string();
+        second.year = Some(2019);
+        second.authors = vec![Author {
+            first: "Jacob".to_string(),
+            last: "Devlin".to_string(),
+            orcid: None,
+        }];
+
+        let apa = CitationStyle::builtin(CitationFormat::Apa);
+        assert_eq!(
+            apa.format_in_text(&[(&first, 1)]),
+            "(Vaswani & Shazeer, 2017)"
+        );
+        assert_eq!(
+            apa.format_in_text(&[(&first, 1), (&second, 2)]),
+            "(Vaswani & Shazeer, 2017; Devlin, 2019)"
+        );
+
+        let mla = CitationStyle::builtin(CitationFormat::Mla);
+        assert_eq!(mla.format_in_text(&[(&first, 1)]), "(Vaswani and Shazeer)");
+
+        let chicago = CitationStyle::builtin(CitationFormat::Chicago);
+        assert_eq!(
+            chicago.format_in_text(&[(&first, 1)]),
+            "(Vaswani and Shazeer 2017)"
+        );
+
+        let gb = CitationStyle::builtin(CitationFormat::GbT7714);
+        assert!(gb.is_numeric());
+        assert_eq!(gb.format_in_text(&[(&first, 1)]), "[1]");
+        // 同一文献在文档中复用同一个编号
+        assert_eq!(
+            gb.format_in_text(&[(&first, 1), (&second, 2), (&first, 1)]),
+            "[1,2]"
+        );
+        assert_eq!(
+            gb.format_in_text(&[(&first, 1), (&second, 1), (&first, 3)]),
+            "[1,3]"
+        );
+        assert!(!apa.is_numeric());
+    }
+
+    #[test]
+    fn compresses_consecutive_numbers() {
+        assert_eq!(compress_numbers(&[3]), "3");
+        assert_eq!(compress_numbers(&[3, 1]), "1,3");
+        assert_eq!(compress_numbers(&[1, 2, 3, 7]), "1-3,7");
+        assert_eq!(compress_numbers(&[2, 2, 4, 5]), "2,4,5");
+    }
+
+    #[test]
+    fn custom_in_text_template_controls_numbering() {
+        let item = sample_item();
+        let numeric = CitationStyle::custom(CustomCitationStyle {
+            key: "ieee".to_string(),
+            label: "IEEE".to_string(),
+            file_extension: "txt".to_string(),
+            file_label: "纯文本引文".to_string(),
+            template: "[{index}] {authors}".to_string(),
+            in_text_template: "[{index}]".to_string(),
+        });
+        assert!(numeric.is_numeric());
+        assert_eq!(numeric.format_in_text(&[(&item, 4)]), "[4]");
+
+        let author_year = CitationStyle::custom(CustomCitationStyle {
+            key: "custom".to_string(),
+            label: "自定义".to_string(),
+            file_extension: "txt".to_string(),
+            file_label: "纯文本引文".to_string(),
+            template: "{authors}. {title}.".to_string(),
+            in_text_template: "({first_author}, {year})".to_string(),
+        });
+        assert!(!author_year.is_numeric());
+        assert_eq!(
+            author_year.format_in_text(&[(&item, 1)]),
+            "(Vaswani, 2017)"
+        );
+
+        let fallback = CitationStyle::custom(CustomCitationStyle {
+            key: "plain".to_string(),
+            label: "无文内模板".to_string(),
+            file_extension: "txt".to_string(),
+            file_label: "纯文本引文".to_string(),
+            template: "{title}".to_string(),
+            in_text_template: String::new(),
+        });
+        assert_eq!(fallback.format_in_text(&[(&item, 1)]), "(Vaswani, 2017)");
+    }
+
+    #[test]
+    fn renders_numbered_bibliography_with_explicit_numbers() {
+        let first = sample_item();
+        let mut second = sample_item();
+        second.title = "BERT".to_string();
+
+        let gb = CitationStyle::builtin(CitationFormat::GbT7714);
+        let text = gb.format_numbered_items(&[(&second, 2), (&first, 1)]);
+        let entries: Vec<&str> = text.split("\n\n").collect();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].starts_with("[2] "));
+        assert!(entries[1].starts_with("[1] "));
+
+        let apa = CitationStyle::builtin(CitationFormat::Apa);
+        assert!(!apa.format_numbered_items(&[(&first, 1)]).starts_with('['));
+    }
+
+    #[test]
+    fn sorts_bibliography_by_author_year_title() {
+        let mut first = sample_item();
+        first.year = Some(2019);
+        let mut second = sample_item();
+        second.title = "BERT".to_string();
+        second.year = Some(2017);
+        let mut third = sample_item();
+        third.authors = vec![Author {
+            first: "Jacob".to_string(),
+            last: "Devlin".to_string(),
+            orcid: None,
+        }];
+
+        let mut items = vec![&first, &second, &third];
+        sort_items_for_bibliography(&mut items);
+        assert_eq!(items[0].id, third.id);
+        assert_eq!(items[1].id, second.id);
+        assert_eq!(items[2].id, first.id);
     }
 
     #[test]
