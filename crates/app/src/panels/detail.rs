@@ -1098,9 +1098,7 @@ impl DetailPanel {
         };
 
         let pdf_library = self.library.clone();
-        let storage_library = self.library.clone();
         let pdf_item = item.id.clone();
-        let storage_item = item.id.clone();
         let refresh_item = item.id.clone();
         let fetch_item = item.id.clone();
         let open_link_url = item_external_url(item);
@@ -1144,21 +1142,6 @@ impl DetailPanel {
                                 if let Some(path) = primary_pdf_path(&pdf_library, &pdf_item, cx) {
                                     open_path(&path);
                                 }
-                            }),
-                    )
-                    .child(
-                        Button::new("open-storage")
-                            .small()
-                            .label("打开当前附件目录")
-                            .on_click(move |_, _, cx| {
-                                let dir = storage_library
-                                    .read(cx)
-                                    .store
-                                    .paths
-                                    .storage
-                                    .join(&storage_item);
-                                let _ = std::fs::create_dir_all(&dir);
-                                open_path(&dir);
                             }),
                     )
                     .child(

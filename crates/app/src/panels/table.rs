@@ -581,6 +581,21 @@ impl ItemTablePanel {
         self.start_localization(ids, "选中条目", cx);
     }
 
+    /// 在系统文件管理器中打开指定条目的附件存储目录
+    fn open_storage_for(&mut self, item_id: String, cx: &mut Context<Self>) {
+        let dir = self
+            .library
+            .read(cx)
+            .store
+            .paths
+            .storage
+            .join(&item_id);
+        let _ = std::fs::create_dir_all(&dir);
+        super::open_path(&dir);
+        self.status = Some(format!("已打开附件目录：{}", dir.display()).into());
+        cx.notify();
+    }
+
     /// 把全库所有链接附件转存到 storage/<item_id>/
     fn localize_all(&mut self, cx: &mut Context<Self>) {
         let item_ids: Vec<String> = self.library.read(cx).store.items.keys().cloned().collect();
@@ -1143,12 +1158,23 @@ fn build_item_action_menu(
             });
         }),
     );
+    if let Some(storage_row) = row_id {
+        let storage_panel = panel.clone();
+        menu = menu.item(
+            PopupMenuItem::new("打开选中附件目录").on_click(move |_, _, cx| {
+                let _ = storage_panel.update(cx, |this, cx| {
+                    this.open_storage_for(storage_row.clone(), cx)
+                });
+            }),
+        );
+    }    
     let localize_all_panel = panel.clone();
     menu = menu.item(
         PopupMenuItem::new("转存全部链接附件").on_click(move |_, _, cx| {
             let _ = localize_all_panel.update(cx, |this, cx| this.localize_all(cx));
         }),
     );
+
     menu
 }
 
